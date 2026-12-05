@@ -1019,7 +1019,7 @@ export default function Home() {
           ESTADO 3: AMBIENTE INDEPENDENTE DA LIGA (Com Liga Selecionada)
       ═══════════════════════════════════════════════════════════════════ */}
       {user && currentLeague && (
-        <main className="mx-auto w-full max-w-4xl flex-1 px-2 py-4 sm:px-4 sm:py-6 space-y-5">
+        <main className="mx-auto w-full max-w-4xl flex-1 px-3 py-4 sm:px-4 sm:py-6 space-y-5">
           {/* Botão de Voltar para a Tela "Minhas Ligas" */}
           <div className="flex items-center justify-between gap-2">
             <motion.button
@@ -1052,7 +1052,7 @@ export default function Home() {
           />
 
           {/* Alternador de Abas do Ambiente da Liga (Sem rolagem lateral no mobile: 100% visível e organizado) */}
-          <div className="w-full px-1 sm:px-0">
+          <div className="w-full">
             <div className="flex items-center justify-center w-full">
               <SegmentedControl
                 id="league-sections"

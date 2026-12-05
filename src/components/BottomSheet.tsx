@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useId, useRef } from "react";
-import { motion, AnimatePresence, PanInfo } from "framer-motion";
+import { motion, AnimatePresence, PanInfo, useDragControls } from "framer-motion";
 import { X } from "lucide-react";
 
 export interface BottomSheetProps {
@@ -11,10 +11,11 @@ export interface BottomSheetProps {
   subtitle?: React.ReactNode;
   icon?: React.ReactNode;
   badge?: string;
-  badgeColor?: "emerald" | "amber" | "blue" | "purple" | "rose";
+  badgeColor?: "emerald" | "amber" | "blue" | "purple" | "rose" | "slate";
   children: React.ReactNode;
   footer?: React.ReactNode;
   maxWidth?: string;
+  zIndexClass?: string;
 }
 
 export const BottomSheet: React.FC<BottomSheetProps> = ({
@@ -28,9 +29,11 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   children,
   footer,
   maxWidth = "max-w-lg",
+  zIndexClass = "z-50",
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const dragControls = useDragControls();
   const titleId = useId();
   const subtitleId = useId();
   // Travar o scroll da página enquanto o modal estiver aberto
@@ -39,22 +42,31 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
       returnFocusRef.current = document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-      const originalStyle = window.getComputedStyle(document.body).overflow;
+      const prevInlineOverflow = document.body.style.overflow;
       document.body.style.overflow = "hidden";
       window.requestAnimationFrame(() => dialogRef.current?.focus());
       return () => {
-        document.body.style.overflow = originalStyle;
+        const remainingDialogs = document.querySelectorAll("[role='dialog']");
+        if (remainingDialogs.length === 0) {
+          document.body.style.overflow = prevInlineOverflow === "hidden" ? "" : prevInlineOverflow;
+        } else {
+          document.body.style.overflow = prevInlineOverflow;
+        }
         returnFocusRef.current?.focus();
       };
     }
   }, [isOpen]);
 
-  // Fechar com tecla ESC
+  // Fechar com tecla ESC apenas se este sheet for o diálogo no topo
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isOpen) {
-        onClose();
+      if (e.key !== "Escape" || !isOpen) return;
+      const dialogs = document.querySelectorAll("[role='dialog']");
+      if (dialogs.length > 0 && dialogs[dialogs.length - 1] !== dialogRef.current) {
+        return;
       }
+      e.stopPropagation();
+      onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
@@ -103,12 +115,13 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     blue: "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/30",
     purple: "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/30",
     rose: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30",
+    slate: "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/30",
   }[badgeColor];
 
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex flex-col justify-end sm:justify-center sm:items-center">
+        <div className={`fixed inset-0 ${zIndexClass} flex flex-col justify-end sm:justify-center sm:items-center sm:p-4`}>
           {/* Backdrop Escurecido com Desfoque */}
           <motion.div
             initial={{ opacity: 0 }}
@@ -116,7 +129,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
             onClick={onClose}
-            className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm"
+            className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm"
           />
 
           {/* Container do Bottom Sheet (Mobile: desliza de baixo; Desktop: modal centralizado) */}
@@ -124,8 +137,10 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
             initial={{ y: "100%", opacity: 0.5 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: "100%", opacity: 0 }}
-            transition={{ type: "spring", damping: 28, stiffness: 320 }}
+            transition={{ type: "spring", damping: 30, stiffness: 360 }}
             drag="y"
+            dragControls={dragControls}
+            dragListener={false}
             dragConstraints={{ top: 0 }}
             dragElastic={0.15}
             onDragEnd={handleDragEnd}
@@ -137,16 +152,26 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
             aria-label={title ? undefined : "Janela de diálogo"}
             tabIndex={-1}
             onKeyDown={handleKeyDown}
-            className={`relative z-10 w-full ${maxWidth} bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 rounded-t-[2rem] sm:rounded-3xl shadow-2xl flex flex-col max-h-[90dvh] sm:max-h-[85vh] overflow-hidden`}
+            className={`relative z-10 w-full ${maxWidth} bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 rounded-t-[2rem] sm:rounded-3xl shadow-2xl flex flex-col max-h-[92dvh] sm:max-h-[86dvh] overflow-hidden`}
           >
             {/* Alça visual de arraste (Drag Handle) no Mobile */}
-            <div className="pt-3 pb-1 sm:hidden flex justify-center cursor-grab active:cursor-grabbing shrink-0">
+            <div
+              onPointerDown={(e) => dragControls.start(e)}
+              className="pt-3 pb-1.5 sm:hidden flex justify-center cursor-grab active:cursor-grabbing shrink-0 touch-none"
+            >
               <div className="w-12 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700" />
             </div>
 
             {/* Cabeçalho do Bottom Sheet */}
             {(title || icon) && (
-              <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-3 border-b border-slate-100 dark:border-slate-800 shrink-0">
+              <div
+                onPointerDown={(e) => {
+                  if (!(e.target as HTMLElement).closest("button, a, input")) {
+                    dragControls.start(e);
+                  }
+                }}
+                className="flex items-center justify-between gap-3 px-5 sm:px-6 py-3 border-b border-slate-100 dark:border-slate-800 shrink-0"
+              >
                 <div className="flex items-center gap-3 min-w-0">
                   {icon && <div className="shrink-0">{icon}</div>}
                   <div className="min-w-0">
@@ -178,7 +203,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center justify-center transition-colors shrink-0"
+                  className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
                   aria-label="Fechar janela"
                 >
                   <X className="w-5 h-5" />
@@ -187,13 +212,13 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
             )}
 
             {/* Conteúdo com rolagem suave isolada e suporte a teclado */}
-            <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:p-6 overflow-y-auto overscroll-contain flex-1 touch-pan-y space-y-4">
+            <div className={`p-5 sm:p-6 overflow-y-auto overscroll-contain flex-1 touch-pan-y space-y-4 ${footer ? "" : "pb-[calc(1.25rem+env(safe-area-inset-bottom))]"}`}>
               {children}
             </div>
 
             {/* Rodapé Fixo (Ações e Confirmações imunes ao corte de teclado) */}
             {footer && (
-              <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-md pb-safe shrink-0">
+              <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md pb-safe shrink-0">
                 {footer}
               </div>
             )}

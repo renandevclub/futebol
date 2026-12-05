@@ -25,15 +25,15 @@ import { toast } from 'sonner';
 export function formatTournamentStatus(status: TournamentStatus) {
   switch (status) {
     case 'registration_open':
-      return { label: 'Inscrições Abertas', color: 'emerald', bg: 'bg-emerald-500/10', text: 'text-emerald-500', border: 'border-emerald-500/30' };
+      return { label: 'Inscrições Abertas', shortLabel: 'Abertas', color: 'emerald', bg: 'bg-emerald-500/12', text: 'text-emerald-600 dark:text-emerald-400', border: 'border-emerald-500/30', dot: 'bg-emerald-500' };
     case 'registration_closed':
-      return { label: 'Inscrições Encerradas', color: 'amber', bg: 'bg-amber-500/10', text: 'text-amber-500', border: 'border-amber-500/30' };
+      return { label: 'Inscrições Encerradas', shortLabel: 'Encerradas', color: 'amber', bg: 'bg-amber-500/12', text: 'text-amber-600 dark:text-amber-400', border: 'border-amber-500/30', dot: 'bg-amber-500' };
     case 'in_progress':
-      return { label: 'Em Andamento', color: 'blue', bg: 'bg-blue-500/10', text: 'text-blue-500', border: 'border-blue-500/30' };
+      return { label: 'Em Andamento', shortLabel: 'Em Jogo', color: 'sky', bg: 'bg-sky-500/12', text: 'text-sky-600 dark:text-sky-400', border: 'border-sky-500/30', dot: 'bg-sky-500' };
     case 'finished':
-      return { label: 'Finalizado', color: 'purple', bg: 'bg-purple-500/10', text: 'text-purple-500', border: 'border-purple-500/30' };
+      return { label: 'Finalizado', shortLabel: 'Finalizado', color: 'slate', bg: 'bg-slate-500/12', text: 'text-slate-600 dark:text-slate-300', border: 'border-slate-500/30', dot: 'bg-slate-400' };
     default:
-      return { label: 'Desconhecido', color: 'slate', bg: 'bg-slate-500/10', text: 'text-slate-500', border: 'border-slate-500/30' };
+      return { label: 'Desconhecido', shortLabel: 'Outro', color: 'slate', bg: 'bg-slate-500/10', text: 'text-slate-500', border: 'border-slate-500/30', dot: 'bg-slate-400' };
   }
 }
 
@@ -113,7 +113,7 @@ export async function fetchLeagueTournaments(leagueId: string): Promise<Tourname
         *,
         champion_team:tournament_teams!fk_tournaments_champion(id, name, badge_url, color),
         runner_up_team:tournament_teams!fk_tournaments_runner_up(id, name, badge_url, color),
-        teams:tournament_teams!tournament_teams_tournament_id_fkey(id, registration_status, payment_status)
+        teams:tournament_teams!tournament_teams_tournament_id_fkey(id, name, badge_url, color, coach_id, registration_status, payment_status)
       `)
       .eq('league_id', leagueId)
       .order('created_at', { ascending: false });

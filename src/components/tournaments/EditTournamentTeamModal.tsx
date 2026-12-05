@@ -1,11 +1,22 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { X, Shield, Trash2, Save, Users, DollarSign, Upload, Check, AlertCircle } from 'lucide-react';
-import { updateTournamentTeam, deleteTournamentTeam, fetchLeagueMembersForSelection } from '@/lib/tournamentsHelper';
+import { Shield, Trash2, Save, Upload, Check } from 'lucide-react';
+import {
+  updateTournamentTeam,
+  deleteTournamentTeam,
+  fetchLeagueMembersForSelection,
+} from '@/lib/tournamentsHelper';
 import { AVAILABLE_TEAM_COLORS, validatePngFile } from '@/lib/teamsHelper';
-import { Tournament, TournamentTeam, TournamentTeamRegistrationStatus, TournamentTeamPaymentStatus, Profile } from '@/types/database';
+import {
+  Tournament,
+  TournamentTeam,
+  TournamentTeamRegistrationStatus,
+  TournamentTeamPaymentStatus,
+  Profile,
+} from '@/types/database';
+import { BottomSheet } from '@/components/BottomSheet';
+import { TournamentConfirmSheet } from './TournamentConfirmSheet';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 
@@ -36,7 +47,9 @@ export const EditTournamentTeamModal: React.FC<EditTournamentTeamModalProps> = (
   const [badgePreviewUrl, setBadgePreviewUrl] = useState<string | null>(team.badge_url || null);
   const [badgeFile, setBadgeFile] = useState<File | null>(null);
   const [coachId, setCoachId] = useState<string>(team.coach_id);
-  const [regStatus, setRegStatus] = useState<TournamentTeamRegistrationStatus>(team.registration_status);
+  const [regStatus, setRegStatus] = useState<TournamentTeamRegistrationStatus>(
+    team.registration_status
+  );
   const [payStatus, setPayStatus] = useState<TournamentTeamPaymentStatus>(team.payment_status);
   const [payAmount, setPayAmount] = useState<number>(team.payment_amount || 0);
 
@@ -44,6 +57,7 @@ export const EditTournamentTeamModal: React.FC<EditTournamentTeamModalProps> = (
   const [isUploading, setIsUploading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
 
   useEffect(() => {
     if (team) {
@@ -59,9 +73,7 @@ export const EditTournamentTeamModal: React.FC<EditTournamentTeamModalProps> = (
 
   useEffect(() => {
     if (isOpen && actualLeagueId) {
-      fetchLeagueMembersForSelection(actualLeagueId).then((members) => {
-        setLeagueMembers(members);
-      });
+      void fetchLeagueMembersForSelection(actualLeagueId).then(setLeagueMembers);
     }
   }, [isOpen, actualLeagueId]);
 
@@ -94,11 +106,17 @@ export const EditTournamentTeamModal: React.FC<EditTournamentTeamModalProps> = (
       if (badgeFile) {
         setIsUploading(true);
         const fileExt = 'png';
-        const filePath = `team-badges/badge_${Date.now()}_${Math.random().toString(36).substring(2, 9)}.${fileExt}`;
-        const { error: uploadError } = await supabase.storage.from('avatars').upload(filePath, badgeFile, { upsert: true });
+        const filePath = `team-badges/badge_${Date.now()}_${Math.random()
+          .toString(36)
+          .substring(2, 9)}.${fileExt}`;
+        const { error: uploadError } = await supabase.storage
+          .from('avatars')
+          .upload(filePath, badgeFile, { upsert: true });
 
         if (!uploadError) {
-          const { data: publicUrlData } = supabase.storage.from('avatars').getPublicUrl(filePath);
+          const { data: publicUrlData } = supabase.storage
+            .from('avatars')
+            .getPublicUrl(filePath);
           finalBadgeUrl = publicUrlData.publicUrl;
         }
         setIsUploading(false);
@@ -112,12 +130,13 @@ export const EditTournamentTeamModal: React.FC<EditTournamentTeamModalProps> = (
         registration_status: regStatus,
         payment_status: payStatus,
         payment_amount: Number(payAmount) || 0,
-        approved_at: regStatus === 'approved' ? (team.approved_at || new Date().toISOString()) : null,
+        approved_at:
+          regStatus === 'approved' ? team.approved_at || new Date().toISOString() : null,
       });
 
       if (res.success) {
         onClose();
-        if (onTeamUpdated) onTeamUpdated();
+        onTeamUpdated?.();
       } else {
         toast.error(res.error || 'Erro ao atualizar equipe.');
       }
@@ -126,18 +145,14 @@ export const EditTournamentTeamModal: React.FC<EditTournamentTeamModalProps> = (
     }
   };
 
-  const handleDelete = async () => {
-    if (!window.confirm(`Tem certeza que deseja remover a equipe "${team.name}" do campeonato?`)) {
-      return;
-    }
-
+  const confirmDelete = async () => {
     setIsDeleting(true);
     try {
       const res = await deleteTournamentTeam(team.id);
       if (res.success) {
         onClose();
-        if (onTeamDeleted) onTeamDeleted();
-        if (onTeamRemoved) onTeamRemoved();
+        onTeamDeleted?.();
+        onTeamRemoved?.();
       } else {
         toast.error(res.error || 'Erro ao remover equipe.');
       }
@@ -146,221 +161,224 @@ export const EditTournamentTeamModal: React.FC<EditTournamentTeamModalProps> = (
     }
   };
 
-  if (!isOpen) return null;
-
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto bg-slate-950/75 backdrop-blur-sm">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 15 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 15 }}
-          className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-6"
-        >
-          {/* Header */}
-          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/50">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-2xl bg-blue-500/10 text-blue-500">
-                <Shield className="w-5 h-5" />
+    <>
+      <BottomSheet
+        isOpen={isOpen}
+        onClose={isSubmitting || isDeleting || isUploading ? () => {} : onClose}
+        zIndexClass="z-[60]"
+        maxWidth="max-w-lg"
+        title="Editar Equipe"
+        subtitle="Dados, técnico, aprovação e pagamento"
+        badge="Admin"
+        badgeColor="emerald"
+        icon={
+          <div className="w-10 h-10 rounded-2xl bg-sky-500/15 text-sky-500 flex items-center justify-center">
+            <Shield className="w-5 h-5" />
+          </div>
+        }
+        footer={
+          <div className="flex items-center justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={() => setIsDeleteConfirmOpen(true)}
+              disabled={isDeleting || isSubmitting}
+              className="h-12 px-3.5 sm:px-4 rounded-2xl bg-rose-500/12 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25 text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50 shrink-0"
+              aria-label="Remover equipe"
+            >
+              <Trash2 className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">
+                {isDeleting ? 'Removendo...' : 'Remover'}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-2 flex-1 justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={isSubmitting || isDeleting}
+                className="h-12 px-4 sm:px-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                form="edit-tournament-team-form"
+                disabled={isSubmitting || isDeleting || isUploading}
+                className="h-12 px-5 sm:px-6 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black shadow-lg shadow-emerald-500/25 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                <span>{isSubmitting ? 'Salvando...' : 'Salvar'}</span>
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <form id="edit-tournament-team-form" onSubmit={handleSubmit} className="space-y-4">
+          {/* Nome */}
+          <div>
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+              Nome da Equipe *
+            </label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-black"
+            />
+          </div>
+
+          {/* Escudo */}
+          <div>
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+              Escudo / Emblema (PNG)
+            </label>
+            <div className="flex items-center gap-4">
+              <div className="w-14 h-14 rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden bg-slate-50 dark:bg-slate-950 shrink-0">
+                {badgePreviewUrl ? (
+                  <img
+                    src={badgePreviewUrl}
+                    alt="Escudo"
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <Shield className="w-6 h-6 text-slate-400" />
+                )}
               </div>
-              <div>
-                <h2 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>Editar Equipe</span>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-                    Admin
-                  </span>
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Gerenciamento de dados, técnico, aprovação e pagamento
+
+              <div className="flex-1 space-y-1">
+                <label className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer transition-colors">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{badgeFile ? 'Trocar arquivo PNG' : 'Alterar Escudo (.PNG)'}</span>
+                  <input
+                    type="file"
+                    accept=".png,image/png"
+                    onChange={handleBadgeChange}
+                    className="hidden"
+                  />
+                </label>
+                <p className="text-[10px] text-slate-400 font-medium">
+                  Apenas imagens em formato PNG
                 </p>
               </div>
             </div>
-
-            <button
-              onClick={onClose}
-              disabled={isSubmitting || isDeleting}
-              className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
 
-          {/* Form */}
-          <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4 max-h-[75vh] overflow-y-auto custom-scrollbar">
-            {/* Nome da Equipe */}
-            <div>
-              <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-                Nome da Equipe *
-              </label>
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-black"
-              />
-            </div>
-
-            {/* Escudo e Upload */}
-            <div>
-              <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-                Escudo / Emblema (PNG)
-              </label>
-              <div className="flex items-center gap-4">
-                <div className="w-14 h-14 rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden bg-slate-50 dark:bg-slate-950 shrink-0">
-                  {badgePreviewUrl ? (
-                    <img src={badgePreviewUrl} alt="Escudo" className="w-full h-full object-contain" />
-                  ) : (
-                    <Shield className="w-6 h-6 text-slate-400" />
+          {/* Cor */}
+          <div>
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+              Cor Principal da Equipe
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {AVAILABLE_TEAM_COLORS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setSelectedColorId(c.id)}
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
+                    selectedColorId === c.id
+                      ? 'ring-2 ring-emerald-500 ring-offset-2 scale-110 shadow-md'
+                      : 'opacity-80 hover:opacity-100'
+                  }`}
+                  style={{ backgroundColor: c.hex }}
+                  title={c.name}
+                >
+                  {selectedColorId === c.id && (
+                    <Check className="w-4 h-4 text-white drop-shadow" />
                   )}
-                </div>
-
-                <div className="flex-1 space-y-1">
-                  <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer transition-colors">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{badgeFile ? 'Trocar arquivo PNG' : 'Alterar Escudo (.PNG)'}</span>
-                    <input
-                      type="file"
-                      accept=".png,image/png"
-                      onChange={handleBadgeChange}
-                      className="hidden"
-                    />
-                  </label>
-                  <p className="text-[10px] text-slate-400 font-medium">Apenas imagens em formato PNG</p>
-                </div>
-              </div>
+                </button>
+              ))}
             </div>
+          </div>
 
-            {/* Cor Principal */}
-            <div>
-              <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-                Cor Principal da Equipe
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {AVAILABLE_TEAM_COLORS.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setSelectedColorId(c.id)}
-                    className={`w-7 h-7 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
-                      selectedColorId === c.id ? 'ring-2 ring-emerald-500 ring-offset-2 scale-110 shadow-md' : 'opacity-80 hover:opacity-100'
-                    }`}
-                    style={{ backgroundColor: c.hex }}
-                    title={c.name}
-                  >
-                    {selectedColorId === c.id && <Check className="w-3.5 h-3.5 text-white drop-shadow" />}
-                  </button>
+          {/* Técnico */}
+          <div>
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+              Técnico Responsável Oficial
+            </label>
+            <select
+              value={coachId}
+              onChange={(e) => setCoachId(e.target.value)}
+              className="w-full h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-bold"
+            >
+              <option value={team.coach_id}>
+                {team.coach?.nome ? `${team.coach.nome} (Atual)` : 'Técnico Atual'}
+              </option>
+              {leagueMembers
+                .filter((m) => m.id !== team.coach_id)
+                .map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.nome} {m.apelido ? `(${m.apelido})` : ''}{' '}
+                    {m.whatsapp ? `- ${m.whatsapp}` : ''}
+                  </option>
                 ))}
-              </div>
-            </div>
+            </select>
+          </div>
 
-            {/* Técnico Oficial (Coach) */}
+          {/* Status Inscrição & Pagamento */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-                Técnico Responsável Oficial
+                Status da Inscrição
               </label>
               <select
-                value={coachId}
-                onChange={(e) => setCoachId(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-bold"
+                value={regStatus}
+                onChange={(e) =>
+                  setRegStatus(e.target.value as TournamentTeamRegistrationStatus)
+                }
+                className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-xs font-black focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
-                <option value={team.coach_id}>
-                  {team.coach?.nome ? `${team.coach.nome} (Atual)` : 'Técnico Atual'}
-                </option>
-                {leagueMembers
-                  .filter((m) => m.id !== team.coach_id)
-                  .map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.nome} {m.apelido ? `(${m.apelido})` : ''} - {m.whatsapp || ''}
-                    </option>
-                  ))}
+                <option value="approved">Aprovada (Oficial)</option>
+                <option value="pending">Pendente (Aguardando)</option>
+                <option value="rejected">Recusada</option>
+                <option value="cancelled">Cancelada</option>
               </select>
             </div>
 
-            {/* Status de Inscrição e Pagamento */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-                  Status da Inscrição
-                </label>
-                <select
-                  value={regStatus}
-                  onChange={(e) => setRegStatus(e.target.value as TournamentTeamRegistrationStatus)}
-                  className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-xs font-black focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  <option value="approved">🟢 Aprovada (Oficial)</option>
-                  <option value="pending">🟡 Pendente (Aguardando)</option>
-                  <option value="rejected">🔴 Recusada</option>
-                  <option value="cancelled">⚪ Cancelada</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-                  Status do Pagamento
-                </label>
-                <select
-                  value={payStatus}
-                  onChange={(e) => setPayStatus(e.target.value as TournamentTeamPaymentStatus)}
-                  className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-xs font-black focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  <option value="paid">✅ Pago</option>
-                  <option value="pending">⏳ Pendente</option>
-                  <option value="refunded">↩️ Estornado</option>
-                  <option value="cancelled">❌ Cancelado</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Valor Pago */}
             <div>
               <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-                Valor da Taxa / Pago (R$)
+                Status do Pagamento
               </label>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={payAmount}
-                onChange={(e) => setPayAmount(Number(e.target.value))}
-                className="w-full px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-black"
-              />
-            </div>
-
-            {/* Botões de Ação */}
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={handleDelete}
-                disabled={isDeleting || isSubmitting}
-                className="px-4 py-2.5 rounded-2xl bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 border border-red-500/20 text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50"
+              <select
+                value={payStatus}
+                onChange={(e) => setPayStatus(e.target.value as TournamentTeamPaymentStatus)}
+                className="w-full h-11 px-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-xs font-black focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
-                <Trash2 className="w-4 h-4" />
-                <span>{isDeleting ? 'Removendo...' : 'Remover Equipe'}</span>
-              </button>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  disabled={isSubmitting || isDeleting}
-                  className="px-5 py-2.5 rounded-2xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting || isDeleting || isUploading}
-                  className="px-6 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black shadow-lg shadow-emerald-500/25 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{isSubmitting ? 'Salvando...' : 'Salvar Equipe'}</span>
-                </button>
-              </div>
+                <option value="paid">Pago</option>
+                <option value="pending">Pendente</option>
+                <option value="refunded">Estornado</option>
+                <option value="cancelled">Cancelado</option>
+              </select>
             </div>
-          </form>
-        </motion.div>
-      </div>
-    </AnimatePresence>
+          </div>
+
+          {/* Valor Pago */}
+          <div>
+            <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+              Valor da Taxa / Pago (R$)
+            </label>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={payAmount}
+              onChange={(e) => setPayAmount(Number(e.target.value))}
+              className="w-full h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 font-black"
+            />
+          </div>
+        </form>
+      </BottomSheet>
+
+      <TournamentConfirmSheet
+        isOpen={isDeleteConfirmOpen}
+        onClose={() => setIsDeleteConfirmOpen(false)}
+        title={`Remover ${team.name}?`}
+        description="Esta equipe será removida permanentemente deste campeonato e desvinculada das partidas."
+        confirmLabel="Remover Equipe"
+        tone="danger"
+        onConfirm={confirmDelete}
+      />
+    </>
   );
 };

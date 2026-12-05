@@ -36,6 +36,11 @@
     --stagger-stagger: 40ms;
     --stagger-blur: 3px;
     --stagger-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --duration-quick: 150ms;
+    --duration-fast: 250ms;
+    --duration-medium: 350ms;
+    --duration-slow: 400ms;
+    --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .dark {
