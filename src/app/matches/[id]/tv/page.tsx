@@ -104,7 +104,7 @@ export default function MatchTvBroadcastPage({ params }: { params: Promise<{ id:
       setAllGames(gamesData || []);
 
       // Jogo ativo = o mais recente não finalizado ou o primeiro da lista
-      const curGame = gamesData?.find((g) => g.status !== 'finished') || gamesData?.[0] || null;
+      const curGame = gamesData?.find((g) => g.status !== 'finished' && g.status !== 'cancelled') || gamesData?.[0] || null;
       setActiveGame(curGame);
 
       // 4. Buscar todos os gols da partida
@@ -550,13 +550,15 @@ export default function MatchTvBroadcastPage({ params }: { params: Promise<{ id:
 
                 {/* Status do Cronômetro */}
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className={`h-2.5 w-2.5 rounded-full ${activeGame.timer_is_running ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+                  <span className={`h-2.5 w-2.5 rounded-full ${activeGame.status === 'cancelled' ? 'bg-rose-400' : activeGame.timer_is_running ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
                   <span className="text-xs font-bold text-slate-300 uppercase">
-                    {activeGame.status === 'finished'
-                      ? 'Encerrado'
-                      : activeGame.timer_is_running
-                      ? 'Em Andamento'
-                      : 'Pausado'}
+                    {activeGame.status === 'cancelled'
+                      ? 'Cancelado'
+                      : activeGame.status === 'finished'
+                        ? 'Encerrado'
+                        : activeGame.timer_is_running
+                          ? 'Em Andamento'
+                          : 'Pausado'}
                   </span>
                 </div>
               </div>
@@ -941,8 +943,8 @@ export default function MatchTvBroadcastPage({ params }: { params: Promise<{ id:
                             <TeamBadge teamInfo={tB} size="2xs" rounded="md" showBorder={false} />
                           </div>
                         </div>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-extrabold ${g.status === 'finished' ? 'text-slate-500' : 'text-emerald-400 bg-emerald-500/10'}`}>
-                          {g.status === 'finished' ? 'Fim' : 'Ao vivo'}
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-extrabold ${g.status === 'cancelled' ? 'text-rose-300 bg-rose-500/10' : g.status === 'finished' ? 'text-slate-500' : 'text-emerald-400 bg-emerald-500/10'}`}>
+                          {g.status === 'cancelled' ? 'Cancelado' : g.status === 'finished' ? 'Finalizado' : 'Ao vivo'}
                         </span>
                       </div>
                     );

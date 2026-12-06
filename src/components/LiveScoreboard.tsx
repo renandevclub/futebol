@@ -49,6 +49,9 @@ interface LiveScoreboardProps {
 
 const PRESET_DURATIONS = [5, 7, 8, 10, 12, 15, 20];
 
+const isGameClosed = (game: Pick<MatchGame, 'status'> | null | undefined) =>
+  !game || game.status === 'finished' || game.status === 'cancelled';
+
 export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
   match,
   participants,
@@ -120,7 +123,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
       setAllGames(gamesData || []);
 
       // Jogo ativo = o mais recente que não esteja finalizado, OU o mais recente
-      const currentGame = gamesData?.find((g) => g.status !== 'finished') || gamesData?.[0] || null;
+      const currentGame = gamesData?.find((g) => !isGameClosed(g)) || gamesData?.[0] || null;
       setActiveGame(currentGame);
 
       if (currentGame) {
@@ -286,7 +289,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
 
   // Play / Retomar Cronômetro
   const handleStartTimer = async () => {
-    if (!isAdmin || !activeGame) return;
+    if (!isAdmin || !activeGame || isGameClosed(activeGame)) return;
     try {
       const now = new Date().toISOString();
       const { error } = await supabase
@@ -306,7 +309,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
 
   // Pausar Cronômetro
   const handlePauseTimer = async () => {
-    if (!isAdmin || !activeGame) return;
+    if (!isAdmin || !activeGame || isGameClosed(activeGame)) return;
     try {
       let accumulated = activeGame.duration_seconds;
       if (activeGame.timer_started_at) {
@@ -333,7 +336,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
 
   // Resetar Cronômetro
   const handleResetTimer = async () => {
-    if (!isAdmin || !activeGame) return;
+    if (!isAdmin || !activeGame || isGameClosed(activeGame)) return;
     if (!confirm('Deseja zerar o cronômetro desta partida?')) return;
 
     try {
@@ -354,7 +357,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
 
   // Ajustar tempo alvo do cronômetro durante a partida
   const handleUpdateTargetDuration = async (minutes: number) => {
-    if (!isAdmin || !activeGame) return;
+    if (!isAdmin || !activeGame || isGameClosed(activeGame)) return;
     try {
       const { error } = await supabase
         .from('match_games')
@@ -370,7 +373,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
 
   // Alternar regra de 2 gols
   const handleToggleTwoGoalsRule = async () => {
-    if (!isAdmin || !activeGame || isVolei) return;
+    if (!isAdmin || !activeGame || isGameClosed(activeGame) || isVolei) return;
     const newVal = !activeGame.two_goals_rule;
     try {
       const { error } = await supabase
@@ -387,14 +390,14 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
 
   // Abrir modal de gol/ponto
   const handleOpenGoalModal = (teamNum: number) => {
-    if (!isAdmin || !activeGame || activeGame.status === 'finished') return;
+    if (!isAdmin || !activeGame || isGameClosed(activeGame)) return;
     setGoalTeamNumber(teamNum);
     setIsGoalModalOpen(true);
   };
 
   // Confirmar registro de gol/ponto
   const handleConfirmGoal = async (playerId: string | null) => {
-    if (!isAdmin || !activeGame) return;
+    if (!isAdmin || !activeGame || isGameClosed(activeGame)) return;
     setIsSubmittingGoal(true);
 
     try {
@@ -483,7 +486,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
 
   // Excluir / Desfazer Gol
   const handleDeleteGoal = async (goalId: string, teamNum: number) => {
-    if (!isAdmin || !activeGame) return;
+    if (!isAdmin || !activeGame || isGameClosed(activeGame)) return;
     if (!confirm('Deseja realmente anular/excluir este gol?')) return;
 
     try {
@@ -514,7 +517,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
 
   // Finalizar Jogo Manualmente
   const handleFinishGame = async () => {
-    if (!isAdmin || !activeGame) return;
+    if (!isAdmin || !activeGame || isGameClosed(activeGame)) return;
     if (!confirm('Deseja encerrar este jogo e registrar o resultado oficial?')) return;
 
     try {
@@ -623,7 +626,11 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
                 JOGO #{activeGame.game_number}
               </span>
 
-              {activeGame.status === 'in_progress' ? (
+              {activeGame.status === 'cancelled' ? (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[11px] font-black">
+                  Cancelado
+                </span>
+              ) : activeGame.status === 'in_progress' ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[11px] font-black animate-pulse">
                   <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   AO VIVO
@@ -714,7 +721,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
                 </span>
 
                 {/* Botão de Gol/Ponto Time A (Admin) */}
-                {isAdmin && activeGame.status !== 'finished' && (
+                {isAdmin && !isGameClosed(activeGame) && (
                   <motion.button
                     whileTap={{ scale: 0.92 }}
                     whileHover={{ scale: 1.05 }}
@@ -772,7 +779,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
                 </span>
 
                 {/* Botão de Gol/Ponto Time B (Admin) */}
-                {isAdmin && activeGame.status !== 'finished' && (
+                {isAdmin && !isGameClosed(activeGame) && (
                   <motion.button
                     whileTap={{ scale: 0.92 }}
                     whileHover={{ scale: 1.05 }}
@@ -814,7 +821,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
                 )}
 
                 {/* CONTROLES DO CRONÔMETRO PARA O ADMIN */}
-                {isAdmin && activeGame.status !== 'finished' && (
+                {isAdmin && !isGameClosed(activeGame) && (
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                     {activeGame.timer_is_running ? (
                       <button
@@ -912,7 +919,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
                         </span>
                       </div>
 
-                      {isAdmin && activeGame.status !== 'finished' && (
+                      {isAdmin && !isGameClosed(activeGame) && (
                         <button
                           onClick={() => handleDeleteGoal(g.id, g.team)}
                           className="text-slate-500 hover:text-red-400 p-1 transition-colors"
@@ -933,7 +940,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
             <div className="relative z-10 p-4 border-t border-slate-800 bg-slate-950/80 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 {/* Toggle Regra de 2 Gols */}
-                {activeGame.status !== 'finished' && (
+                {!isGameClosed(activeGame) && (
                   <button
                     onClick={handleToggleTwoGoalsRule}
                     className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
@@ -949,7 +956,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                {activeGame.status !== 'finished' ? (
+                {!isGameClosed(activeGame) ? (
                   <button
                     onClick={handleFinishGame}
                     className="px-4 py-2 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-black text-xs rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
@@ -975,7 +982,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
       {/* ═══════════════════════════════════════════════════════════════════
           CRIADOR DE NOVO CONFRONTO (QUANDO NÃO HÁ JOGO ATIVO OU APÓS FINALIZAR)
       ═══════════════════════════════════════════════════════════════════ */}
-      {(!activeGame || activeGame.status === 'finished') && isAdmin && (
+      {(!activeGame || isGameClosed(activeGame)) && isAdmin && (
         <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3 gap-2">
             <div className="flex items-center gap-2">
@@ -1149,6 +1156,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
               const tA = getTeamInfo(g.team_a);
               const tB = getTeamInfo(g.team_b);
               const isFinished = g.status === 'finished';
+              const isCancelled = g.status === 'cancelled';
 
               return (
                 <div
@@ -1178,12 +1186,14 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
 
                   <span
                     className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 ${
-                      isFinished
-                        ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                        : 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                      isCancelled
+                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                        : isFinished
+                          ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                          : 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
                     }`}
                   >
-                    {isFinished ? 'Fim' : 'Em Jogo'}
+                    {isCancelled ? 'Cancelado' : isFinished ? 'Finalizado' : 'Em Jogo'}
                   </span>
                 </div>
               );

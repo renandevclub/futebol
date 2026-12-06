@@ -91,16 +91,20 @@ export async function getMatchChampionData(
     const games: MatchGame[] = gamesData || [];
 
     // 2. Buscar gols / pontos registrados
-    const { data: goalsData } = await supabase
-      .from('match_game_goals')
-      .select(`
-        *,
-        player:player_id(*)
-      `)
-      .eq('match_id', matchId)
-      .order('created_at', { ascending: true });
+    const finishedGameIds = games.map((game) => game.id);
+    let goals: MatchGameGoal[] = [];
+    if (finishedGameIds.length > 0) {
+      const { data: goalsData } = await supabase
+        .from('match_game_goals')
+        .select(`
+          *,
+          player:player_id(*)
+        `)
+        .in('game_id', finishedGameIds)
+        .order('created_at', { ascending: true });
 
-    const goals: MatchGameGoal[] = goalsData || [];
+      goals = goalsData || [];
+    }
 
     // 3. Buscar participantes completos
     const { data: partsData } = await supabase

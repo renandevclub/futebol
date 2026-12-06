@@ -524,7 +524,7 @@ export interface UserNotificationPreferences {
   updated_at: string;
 }
 
-export type GameStatus = 'not_started' | 'in_progress' | 'paused' | 'finished';
+export type GameStatus = 'not_started' | 'in_progress' | 'paused' | 'finished' | 'cancelled';
 
 export interface MatchGame {
   id: string;

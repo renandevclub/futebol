@@ -51,7 +51,7 @@ export async function fetchLeagueIndividualRankings(
     // 3. Buscar todos os gols/pontos e assistências dessas partidas
     const { data: goalsData } = await supabase
       .from('match_game_goals')
-      .select('id, match_id, player_id, assist_player_id, point_type, card_type')
+      .select('id, game_id, match_id, player_id, assist_player_id, point_type, card_type')
       .in('match_id', matchIds);
 
     // 4. Buscar jogos finalizados exclusivamente dessas partidas para computar Vitórias, Empates e Derrotas dos atletas
@@ -60,6 +60,9 @@ export async function fetchLeagueIndividualRankings(
       .select('id, match_id, team_a, team_b, score_a, score_b, winner_team, is_draw, status')
       .in('match_id', matchIds)
       .eq('status', 'finished');
+
+    const finishedGameIds = new Set((gamesData || []).map((game) => game.id));
+    const countedGoalEvents = (goalsData || []).filter((goal) => finishedGameIds.has(goal.game_id));
 
     // 5. Mapear MVPs e ANINGAs diretos das partidas
     const matchMvpMap: Record<string, string> = {};
@@ -173,8 +176,8 @@ export async function fetchLeagueIndividualRankings(
     }
 
     // 8. Computar gols, assistências, cartões e pontos individuais
-    if (goalsData && goalsData.length > 0) {
-      goalsData.forEach((g) => {
+    if (countedGoalEvents.length > 0) {
+      countedGoalEvents.forEach((g) => {
         // Goleador / Pontuador
         if (g.player_id && playerStatsMap[g.player_id]) {
           const stats = playerStatsMap[g.player_id];

@@ -34,6 +34,7 @@ import {
   Clock,
   Shield,
   CheckCircle2,
+  CircleX,
   Flame,
   Swords,
   Tv,
@@ -49,11 +50,31 @@ import {
   Edit3,
   Award,
   Target,
+  Info,
   ArrowRightLeft,
+  Smartphone,
 } from 'lucide-react';
 
 const PRESET_DURATIONS = [5, 7, 8, 10, 12, 15, 20];
 const VOLLEY_TARGET_SCORES = [12, 15, 21, 25];
+
+type ScreenWakeLockSentinel = {
+  release: () => Promise<void>;
+  addEventListener: (
+    type: 'release',
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions
+  ) => void;
+};
+
+type NavigatorWithScreenWakeLock = Navigator & {
+  wakeLock?: {
+    request: (type: 'screen') => Promise<ScreenWakeLockSentinel>;
+  };
+};
+
+const isGameClosed = (game: Pick<MatchGame, 'status'> | null | undefined) =>
+  !game || game.status === 'finished' || game.status === 'cancelled';
 
 export default function MatchControlPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -108,6 +129,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
   const [lightboxData, setLightboxData] = useState<LightboxPreviewData | null>(null);
 
   // Acordeões da UI
+  const [isMatchInfoOpen, setIsMatchInfoOpen] = useState(false);
   const [isHistoryAccordionOpen, setIsHistoryAccordionOpen] = useState(false);
   const [expandedGameDetailsId, setExpandedGameDetailsId] = useState<string | null>(null);
 
@@ -116,6 +138,8 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isAutoFinishingRef = useRef<boolean>(false);
   const [showFinishedGameDetails, setShowFinishedGameDetails] = useState<boolean>(false);
+  const [screenWakeLockStatus, setScreenWakeLockStatus] = useState<'requesting' | 'active' | 'unsupported' | 'unavailable'>('requesting');
+  const screenWakeLockRef = useRef<ScreenWakeLockSentinel | null>(null);
 
   const openImagePreview = (previewData: Omit<LightboxPreviewData, 'isOpen'>) => {
     setLightboxData({ ...previewData, isOpen: true });
@@ -184,7 +208,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
       if (!gamesError) {
         setAllGames(gamesData || []);
-        const currentGame = gamesData?.find((g) => g.status !== 'finished') || gamesData?.[0] || null;
+        const currentGame = gamesData?.find((g) => !isGameClosed(g)) || gamesData?.[0] || null;
         setActiveGame(currentGame);
 
         if (currentGame?.status === 'finished') {
@@ -264,7 +288,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // Finalização automática ao estourar o tempo do cronômetro
   const triggerAutoFinishGame = async (finalSecs: number, gameToFinish: MatchGame) => {
-    if (isAutoFinishingRef.current || gameToFinish.status === 'finished') return;
+    if (isAutoFinishingRef.current || isGameClosed(gameToFinish)) return;
     isAutoFinishingRef.current = true;
 
     try {
@@ -284,7 +308,8 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
           timer_started_at: null,
           ended_at: new Date().toISOString(),
         })
-        .eq('id', gameToFinish.id);
+        .eq('id', gameToFinish.id)
+        .in('status', ['not_started', 'in_progress', 'paused']);
 
       if (!error) {
         const teamAInfo = getTeamInfo(gameToFinish.team_a);
@@ -315,7 +340,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // Cronômetro Sincronizado (Somente para Futebol) com Finalização Automática
   useEffect(() => {
-    if (isVolei || !activeGame || activeGame.status === 'finished') {
+    if (isVolei || !activeGame || isGameClosed(activeGame)) {
       setCurrentSeconds(0);
       if (timerRef.current) clearInterval(timerRef.current);
       return;
@@ -401,6 +426,61 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
   const isAuthorized = useMemo(() => {
     return canManageMatch(match);
   }, [canManageMatch, match]);
+
+  // Keep the screen awake while this authorized control page is open.
+  useEffect(() => {
+    if (!isAuthorized || typeof navigator === 'undefined') return;
+
+    const wakeLockApi = (navigator as NavigatorWithScreenWakeLock).wakeLock;
+    if (!wakeLockApi) {
+      setScreenWakeLockStatus('unsupported');
+      return;
+    }
+
+    let isMounted = true;
+    let requestPending = false;
+
+    const acquireScreenWakeLock = async () => {
+      if (!isMounted || requestPending || screenWakeLockRef.current || document.visibilityState !== 'visible') return;
+      requestPending = true;
+
+      try {
+        const wakeLock = await wakeLockApi.request('screen');
+        if (!isMounted) {
+          void wakeLock.release().catch(() => undefined);
+          return;
+        }
+
+        screenWakeLockRef.current = wakeLock;
+        setScreenWakeLockStatus('active');
+        wakeLock.addEventListener('release', () => {
+          if (screenWakeLockRef.current === wakeLock) screenWakeLockRef.current = null;
+          if (isMounted && document.visibilityState === 'visible') {
+            setScreenWakeLockStatus('unavailable');
+          }
+        });
+      } catch {
+        if (isMounted) setScreenWakeLockStatus('unavailable');
+      } finally {
+        requestPending = false;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void acquireScreenWakeLock();
+    };
+
+    void acquireScreenWakeLock();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      isMounted = false;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      const wakeLock = screenWakeLockRef.current;
+      screenWakeLockRef.current = null;
+      if (wakeLock) void wakeLock.release().catch(() => undefined);
+    };
+  }, [isAuthorized]);
 
   // Pontuação meta do vôlei
   const currentVolleyTarget = useMemo(() => {
@@ -531,7 +611,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // 2. Registro Rápido de Ponto no Vôlei (2 Toques)
   const handleQuickVolleyPoint = async (playerId: string | null) => {
-    if (!isAuthorized || !activeGame || !match || activeGame.status === 'finished') return;
+    if (!isAuthorized || !activeGame || !match || isGameClosed(activeGame)) return;
     setIsSubmittingGoal(true);
     setIsVolleyModalOpen(false);
 
@@ -618,7 +698,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // 3. Registro Dinâmico de Gol no Futebol (Item 3 do Requisito)
   const handleConfirmSoccerGoal = async (scorerId: string | null, assistId?: string | null) => {
-    if (!isAuthorized || !activeGame || !match || activeGame.status === 'finished') return;
+    if (!isAuthorized || !activeGame || !match || isGameClosed(activeGame)) return;
     setIsSubmittingGoal(true);
     setIsSoccerGoalModalOpen(false);
 
@@ -700,7 +780,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // 4. Registro de Cartão no Futebol (Item 4 do Requisito)
   const handleConfirmSoccerCard = async (teamNum: number, cardType: 'yellow' | 'red', playerId: string | null) => {
-    if (!isAuthorized || !activeGame || !match || activeGame.status === 'finished') return;
+    if (!isAuthorized || !activeGame || !match || isGameClosed(activeGame)) return;
     setIsSoccerCardModalOpen(false);
 
     try {
@@ -736,7 +816,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
       try { navigator.vibrate([40, 20, 40]); } catch {}
     }
 
-    if (!isAuthorized || !activeGame || goals.length === 0) {
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame) || goals.length === 0) {
       toast.info('Nenhum evento registrado para desfazer.');
       return;
     }
@@ -781,7 +861,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // 6. Subtrair 1 Ponto Rápido (− 1)
   const handleDecreaseScore = async (teamNum: number) => {
-    if (!isAuthorized || !activeGame || activeGame.status === 'finished') return;
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame)) return;
 
     try {
       const isTeamA = teamNum === activeGame.team_a;
@@ -798,7 +878,12 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
       const latestTeamGoal = teamGoals[teamGoals.length - 1];
 
       if (latestTeamGoal) {
-        await supabase.from('match_game_goals').delete().eq('id', latestTeamGoal.id);
+        const { error: deleteError } = await supabase
+          .from('match_game_goals')
+          .delete()
+          .eq('id', latestTeamGoal.id);
+
+        if (deleteError) throw deleteError;
       }
 
       const { error } = await supabase
@@ -809,12 +894,10 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
         })
         .eq('id', activeGame.id);
 
-      if (error) {
-        toast.error('Erro ao decrementar pontuação.');
-      } else {
-        toast.success(`Pontuação reduzida em -1 (${newScoreA} × ${newScoreB})`);
-        void fetchControlData();
-      }
+      if (error) throw error;
+
+      toast.success(`${isVolei ? 'Ponto' : 'Gol'} de ${getTeamInfo(teamNum).name} reduzido (${newScoreA} × ${newScoreB}).`);
+      void fetchControlData();
     } catch (e) {
       console.error(e);
       toast.error('Erro ao decrementar ponto.');
@@ -823,7 +906,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // 7. Ajustar Placar Manualmente
   const handleManualScoreAdjust = async (newScoreA: number, newScoreB: number, reason?: string) => {
-    if (!isAuthorized || !activeGame) return;
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame)) return;
 
     try {
       const targetScore = activeGame.target_duration_minutes || 12;
@@ -870,7 +953,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // 8. Cronômetro Play/Pause/Zerar (Somente Futebol)
   const handleStartTimer = async () => {
-    if (!isAuthorized || !activeGame) return;
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame)) return;
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         try { navigator.vibrate(25); } catch {}
@@ -892,7 +975,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
   };
 
   const handlePauseTimer = async () => {
-    if (!isAuthorized || !activeGame) return;
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame)) return;
     try {
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         try { navigator.vibrate([20, 30, 20]); } catch {}
@@ -921,7 +1004,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
   };
 
   const handleResetTimer = async () => {
-    if (!isAuthorized || !activeGame) return;
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame)) return;
     if (!confirm('Deseja zerar o cronômetro desta partida?')) return;
 
     try {
@@ -941,7 +1024,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
   };
 
   const handleUpdateTargetDuration = async (minutes: number) => {
-    if (!isAuthorized || !activeGame) return;
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame)) return;
     try {
       const { error } = await supabase
         .from('match_games')
@@ -956,7 +1039,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
   };
 
   const handleToggleTwoGoalsRule = async () => {
-    if (!isAuthorized || !activeGame || isVolei) return;
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame) || isVolei) return;
     const newVal = !activeGame.two_goals_rule;
     try {
       const { error } = await supabase
@@ -973,7 +1056,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // 9. Excluir / Anular Registro
   const handleDeleteGoal = async (goalId: string, teamNum: number) => {
-    if (!isAuthorized || !activeGame) return;
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame)) return;
     if (!confirm('Deseja realmente anular/excluir este registro?')) return;
 
     try {
@@ -1006,8 +1089,8 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
   // 10. Finalizar Jogo Manualmente
   const handleFinishGame = async () => {
-    if (!isAuthorized || !activeGame) return;
-    if (!confirm('Deseja encerrar este jogo e registrar o resultado oficial?')) return;
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame)) return;
+    if (!confirm('Deseja encerrar este confronto e contabilizar o resultado oficial na classificação?')) return;
 
     try {
       const isDraw = activeGame.score_a === activeGame.score_b;
@@ -1015,7 +1098,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
       if (activeGame.score_a > activeGame.score_b) winner = activeGame.team_a;
       else if (activeGame.score_b > activeGame.score_a) winner = activeGame.team_b;
 
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('match_games')
         .update({
           status: 'finished',
@@ -1026,10 +1109,15 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
           timer_started_at: null,
           ended_at: new Date().toISOString(),
         })
-        .eq('id', activeGame.id);
+        .eq('id', activeGame.id)
+        .in('status', ['not_started', 'in_progress', 'paused'])
+        .select('id')
+        .maybeSingle();
 
       if (error) {
         toast.error('Erro ao finalizar jogo.');
+      } else if (!data) {
+        toast.error('Este confronto já foi encerrado ou cancelado. Atualize a tela.');
       } else {
         toast.success('Jogo finalizado e computado na tabela! 🏁');
         suggestNextTeams(activeGame, winner);
@@ -1040,7 +1128,50 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
     }
   };
 
-  // 11. Finalizar Toda a Rodada / Evento
+  // 11. Cancelar o Confronto Atual sem contabilizar o resultado
+  const handleCancelGame = async () => {
+    if (!isAuthorized || !activeGame || isGameClosed(activeGame)) return;
+    const shouldCancel = confirm(
+      `Deseja cancelar o confronto #${activeGame.game_number}?\n\n` +
+      'O placar não será contabilizado na classificação: não haverá vitória, derrota, empate ou pontos para nenhuma equipe. ' +
+      'O confronto não contará como concluído.'
+    );
+    if (!shouldCancel) return;
+
+    try {
+      const { data, error } = await supabase
+        .from('match_games')
+        .update({
+          status: 'cancelled',
+          winner_team: null,
+          is_draw: false,
+          timer_is_running: false,
+          timer_started_at: null,
+          duration_seconds: isVolei ? activeGame.duration_seconds : currentSeconds,
+          ended_at: new Date().toISOString(),
+        })
+        .eq('id', activeGame.id)
+        .in('status', ['not_started', 'in_progress', 'paused'])
+        .select('id')
+        .maybeSingle();
+
+      if (error) {
+        toast.error('Erro ao cancelar confronto: ' + error.message);
+      } else if (!data) {
+        toast.error('Este confronto já foi encerrado ou cancelado. Atualize a tela.');
+      } else {
+        setSelectedTeamA(activeGame.team_a);
+        setSelectedTeamB(activeGame.team_b);
+        toast.success('Confronto cancelado. O resultado ficou fora da classificação.');
+        void fetchControlData();
+      }
+    } catch (e) {
+      console.error(e);
+      toast.error('Erro ao cancelar confronto.');
+    }
+  };
+
+  // 12. Finalizar Toda a Rodada / Evento
   const handleFinishEntireMatch = async () => {
     if (!isAuthorized || !match) return;
     if (!confirm('Deseja encerrar definitivamente esta rodada/evento?')) return;
@@ -1191,6 +1322,38 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
 
           {/* Ações Rápidas no Topo */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <span
+              role="status"
+              aria-live="polite"
+              aria-label={
+                screenWakeLockStatus === 'active'
+                  ? 'Tela mantida ativa enquanto o controle ao vivo está aberto'
+                  : screenWakeLockStatus === 'unsupported'
+                    ? 'Este navegador não oferece o recurso de tela sempre ativa'
+                    : screenWakeLockStatus === 'unavailable'
+                      ? 'Não foi possível manter a tela ativa neste dispositivo'
+                      : 'Solicitando tela sempre ativa'
+              }
+              title={
+                screenWakeLockStatus === 'active'
+                  ? 'Tela mantida ativa enquanto esta página estiver aberta'
+                  : screenWakeLockStatus === 'unsupported'
+                    ? 'Este navegador não oferece o recurso de tela sempre ativa'
+                    : screenWakeLockStatus === 'unavailable'
+                      ? 'O navegador ou o dispositivo não permitiu manter a tela ativa'
+                      : 'Solicitando tela sempre ativa'
+              }
+              className={`p-2 rounded-xl border transition-colors ${
+                screenWakeLockStatus === 'active'
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : screenWakeLockStatus === 'requesting'
+                    ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-500'
+              }`}
+            >
+              <Smartphone className="w-4 h-4" />
+            </span>
+
             <button
               onClick={() => setIsEditTeamsOpen(true)}
               className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-400 text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer"
@@ -1234,65 +1397,72 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
         {/* ═══════════════════════════════════════════════════════════════════
             PAINEL 1: JOGO EM ANDAMENTO (PLACAR ATIVO AO VIVO)
         ═══════════════════════════════════════════════════════════════════ */}
-        {activeGame && activeGame.status !== 'finished' ? (
+        {activeGame && !isGameClosed(activeGame) ? (
           <div className={`bg-slate-900 border ${isVolei ? 'border-amber-500/30 shadow-amber-500/5' : 'border-slate-800'} rounded-3xl overflow-hidden shadow-2xl relative`}>
             {/* Faixa Superior do Jogo */}
-            <div className="px-4 py-3 bg-slate-950/80 border-b border-slate-800/80 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className={`px-3 py-1 rounded-full ${
+            <div className="px-3 sm:px-4 py-3 bg-slate-950/80 border-b border-slate-800/80">
+              <div className="grid grid-cols-3 gap-2">
+                <span className={`min-w-0 h-10 sm:h-11 w-full rounded-xl border px-1.5 sm:px-3 flex items-center justify-center gap-1.5 text-[10px] sm:text-xs font-black tracking-wide text-center leading-tight ${
                   isVolei
-                    ? 'bg-amber-500/20 border border-amber-500/40 text-amber-300'
-                    : 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-300'
-                } text-xs font-black tracking-wider flex items-center gap-1`}>
-                  <Swords className="w-3.5 h-3.5" />
-                  JOGO #{activeGame.game_number}
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                }`}>
+                  <Swords className="w-3.5 h-3.5 shrink-0" />
+                  <span>JOGO #{activeGame.game_number}</span>
                 </span>
 
                 {activeGame.status === 'in_progress' ? (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-black animate-pulse">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    EM ANDAMENTO
+                  <span className="min-w-0 h-10 sm:h-11 w-full rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-1.5 sm:px-3 flex items-center justify-center gap-1.5 text-[10px] sm:text-xs font-black text-emerald-300 text-center leading-tight animate-pulse">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                    <span>EM ANDAMENTO</span>
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-black">
-                    <Pause className="w-3 h-3" />
-                    PAUSADO
+                  <span className="min-w-0 h-10 sm:h-11 w-full rounded-xl border border-amber-500/40 bg-amber-500/15 px-1.5 sm:px-3 flex items-center justify-center gap-1.5 text-[10px] sm:text-xs font-black text-amber-300 text-center leading-tight">
+                    <Pause className="w-3.5 h-3.5 shrink-0" />
+                    <span>PAUSADO</span>
                   </span>
                 )}
-              </div>
 
-              {/* Indicador de Regras / Metas */}
-              {isVolei ? (
-                <div className="flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-black border bg-amber-500/15 text-amber-300 border-amber-500/40 shadow-xs">
-                  <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span>{getVolleyWinRuleLabel({
-                    targetScore: currentVolleyTarget,
-                    requireTwoPointAdvantage: volleyRequiresTwoPointAdvantage,
-                  })} 🏐</span>
-                </div>
-              ) : (
-                <button
-                  onClick={handleToggleTwoGoalsRule}
-                  className={`px-3 py-1 rounded-xl text-xs font-extrabold border transition-all flex items-center gap-1.5 cursor-pointer ${
-                    activeGame.two_goals_rule
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-xs'
-                      : 'bg-slate-800 text-slate-400 border-slate-700'
-                  }`}
-                  title="Ativar/Desativar vitória automática ao atingir 2 gols"
-                >
-                  <Zap className="w-3.5 h-3.5 text-amber-400" />
-                  <span className="hidden sm:inline">Regra 2 Gols:</span>
-                  <span>{activeGame.two_goals_rule ? 'ATIVADA ⚡' : 'DESATIVADA'}</span>
-                </button>
-              )}
+                {/* Indicador de Regras / Metas */}
+                {isVolei ? (
+                  <div
+                    className="min-w-0 h-10 sm:h-11 w-full rounded-xl border border-amber-500/40 bg-amber-500/15 px-1.5 sm:px-3 flex items-center justify-center gap-1.5 text-[9px] sm:text-xs font-black text-amber-300 text-center leading-tight"
+                    title={getVolleyWinRuleLabel({
+                      targetScore: currentVolleyTarget,
+                      requireTwoPointAdvantage: volleyRequiresTwoPointAdvantage,
+                    })}
+                  >
+                    <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>{getVolleyWinRuleLabel({
+                      targetScore: currentVolleyTarget,
+                      requireTwoPointAdvantage: volleyRequiresTwoPointAdvantage,
+                    })}</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleToggleTwoGoalsRule}
+                    className={`min-w-0 h-10 sm:h-11 w-full rounded-xl border px-1.5 sm:px-3 flex items-center justify-center gap-1.5 text-[10px] sm:text-xs font-black text-center leading-tight transition-all cursor-pointer ${
+                      activeGame.two_goals_rule
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-xs'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                    title="Ativar/Desativar vitória automática ao atingir 2 gols"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="hidden sm:inline">Regra 2 Gols:</span>
+                    <span>{activeGame.two_goals_rule ? 'ATIVADA ⚡' : 'DESATIVADA'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* DUELO DOS TIMES COM PLACAR GIGANTE E BOTÕES DE GOL TOUCH-FRIENDLY */}
-            <div className="p-4 sm:p-6 space-y-5">
-              <div className="grid grid-cols-7 items-center gap-2 sm:gap-4">
+            <div className="p-3 sm:p-6 space-y-5">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-2 sm:gap-4">
                 
                 {/* TIME A (MANDANTE) */}
-                <div className="col-span-3 flex flex-col items-center text-center space-y-2.5">
+                <div className="min-w-0 rounded-2xl bg-slate-950/40 border border-slate-800/80 p-2 sm:p-4 flex flex-col items-center text-center gap-2.5">
                   <TeamBadge
                     teamInfo={teamAInfo}
                     size="lg"
@@ -1310,8 +1480,8 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                       }
                     }}
                   />
-                  <div className="min-w-0 w-full">
-                    <span className={`font-black text-sm sm:text-lg block leading-tight truncate ${teamAInfo?.text || 'text-white'}`}>
+                  <div className="min-w-0 w-full min-h-10 flex flex-col items-center justify-center">
+                    <span className={`w-full px-0.5 font-black text-xs sm:text-lg leading-tight break-words ${teamAInfo?.text || 'text-white'}`}>
                       {teamAInfo?.name || `Time ${activeGame.team_a}`}
                     </span>
                     <span className="text-[10px] text-slate-400 font-bold block mt-0.5">
@@ -1320,7 +1490,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                   </div>
 
                   {/* BOTÕES DE PONTUAÇÃO TIME A */}
-                  <div className="w-full max-w-[170px] space-y-1.5">
+                  <div className="w-full max-w-[190px] space-y-2">
                     <motion.button
                       whileTap={{ scale: 0.90 }}
                       whileHover={{ scale: 1.03 }}
@@ -1336,50 +1506,51 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                           setIsSoccerGoalModalOpen(true);
                         }
                       }}
-                      className={`w-full py-3.5 sm:py-4 px-3 text-white font-black text-base sm:text-lg rounded-2xl shadow-xl flex items-center justify-center gap-1.5 cursor-pointer transition-all border ${
+                      aria-label={`Adicionar 1 ${isVolei ? 'ponto' : 'gol'} para ${teamAInfo?.name || `Time ${activeGame.team_a}`}`}
+                      className={`w-full py-3 sm:py-4 px-1.5 text-white font-black text-xs sm:text-lg rounded-2xl shadow-xl flex items-center justify-center gap-1 cursor-pointer transition-all border ${
                         isVolei
                           ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-700 shadow-amber-500/30 border-amber-400/50'
                           : 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 hover:from-emerald-600 hover:to-teal-700 shadow-emerald-500/30 border-emerald-400/50'
                       }`}
                     >
-                      <Plus className="w-6 h-6 stroke-[3]" />
-                      <span>{isVolei ? '+ PONTO' : '+ GOL'}</span>
+                      <Plus className="w-5 h-5 sm:w-6 sm:h-6 stroke-[3]" />
+                      <span>{isVolei ? 'PONTO' : 'GOL'}</span>
                     </motion.button>
 
-                    {isVolei && (
-                      <button
-                        type="button"
-                        onClick={() => handleDecreaseScore(activeGame.team_a)}
-                        disabled={activeGame.score_a <= 0}
-                        className="w-full py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 active:bg-slate-600 text-slate-300 hover:text-white font-bold text-xs flex items-center justify-center gap-1 transition-all cursor-pointer border border-slate-700 disabled:opacity-40"
-                        title="Subtrair 1 ponto deste time"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                        <span>− 1</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDecreaseScore(activeGame.team_a)}
+                      disabled={activeGame.score_a <= 0}
+                      aria-label={`Diminuir 1 ${isVolei ? 'ponto' : 'gol'} do ${teamAInfo?.name || `Time ${activeGame.team_a}`}`}
+                      className="w-full py-2 px-1 rounded-xl bg-slate-950/70 hover:bg-rose-500/10 text-slate-400 hover:text-rose-200 font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 transition-colors cursor-pointer border border-slate-700 hover:border-rose-500/40 disabled:opacity-35 disabled:cursor-not-allowed"
+                      title={`Diminuir 1 ${isVolei ? 'ponto' : 'gol'} deste time`}
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                      <span className="sm:hidden">1 {isVolei ? 'PT' : 'GOL'}</span>
+                      <span className="hidden sm:inline">− 1 {isVolei ? 'PONTO' : 'GOL'}</span>
+                    </button>
                   </div>
                 </div>
 
                 {/* PLACAR NUMÉRICO CENTRAL GIGANTE */}
-                <div className="col-span-1 flex flex-col items-center justify-center">
-                  <div className="flex items-center justify-center gap-1 sm:gap-2">
+                <div className="flex flex-col items-center justify-center gap-1 px-0.5 sm:px-2">
+                  <div className="flex items-center justify-center gap-0.5 sm:gap-2">
                     <motion.span
                       key={`score-ctrl-a-${activeGame.score_a}`}
                       initial={{ scale: 1.35, color: isVolei ? '#f59e0b' : '#10b981' }}
                       animate={{ scale: 1, color: '#ffffff' }}
                       transition={{ duration: 0.3 }}
-                      className="text-4xl sm:text-6xl font-black tracking-tight text-white font-mono bg-slate-950/95 px-2.5 sm:px-3.5 py-1.5 rounded-2xl border border-slate-800 shadow-inner"
+                      className="min-w-[2rem] sm:min-w-[3.5rem] text-center text-3xl sm:text-6xl font-black tracking-tight text-white font-mono tabular-nums bg-slate-950/95 px-1 sm:px-3.5 py-1.5 rounded-xl sm:rounded-2xl border border-slate-800 shadow-inner"
                     >
                       {activeGame.score_a}
                     </motion.span>
-                    <span className="text-xl sm:text-3xl font-black text-slate-600">:</span>
+                    <span className="text-base sm:text-3xl font-black text-slate-600">:</span>
                     <motion.span
                       key={`score-ctrl-b-${activeGame.score_b}`}
                       initial={{ scale: 1.35, color: isVolei ? '#f59e0b' : '#10b981' }}
                       animate={{ scale: 1, color: '#ffffff' }}
                       transition={{ duration: 0.3 }}
-                      className="text-4xl sm:text-6xl font-black tracking-tight text-white font-mono bg-slate-950/95 px-2.5 sm:px-3.5 py-1.5 rounded-2xl border border-slate-800 shadow-inner"
+                      className="min-w-[2rem] sm:min-w-[3.5rem] text-center text-3xl sm:text-6xl font-black tracking-tight text-white font-mono tabular-nums bg-slate-950/95 px-1 sm:px-3.5 py-1.5 rounded-xl sm:rounded-2xl border border-slate-800 shadow-inner"
                     >
                       {activeGame.score_b}
                     </motion.span>
@@ -1390,7 +1561,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                 </div>
 
                 {/* TIME B (DESAFIANTE) */}
-                <div className="col-span-3 flex flex-col items-center text-center space-y-2.5">
+                <div className="min-w-0 rounded-2xl bg-slate-950/40 border border-slate-800/80 p-2 sm:p-4 flex flex-col items-center text-center gap-2.5">
                   <TeamBadge
                     teamInfo={teamBInfo}
                     size="lg"
@@ -1408,8 +1579,8 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                       }
                     }}
                   />
-                  <div className="min-w-0 w-full">
-                    <span className={`font-black text-sm sm:text-lg block leading-tight truncate ${teamBInfo?.text || 'text-white'}`}>
+                  <div className="min-w-0 w-full min-h-10 flex flex-col items-center justify-center">
+                    <span className={`w-full px-0.5 font-black text-xs sm:text-lg leading-tight break-words ${teamBInfo?.text || 'text-white'}`}>
                       {teamBInfo?.name || `Time ${activeGame.team_b}`}
                     </span>
                     <span className="text-[10px] text-slate-400 font-bold block mt-0.5">
@@ -1418,7 +1589,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                   </div>
 
                   {/* BOTÕES DE PONTUAÇÃO TIME B */}
-                  <div className="w-full max-w-[170px] space-y-1.5">
+                  <div className="w-full max-w-[190px] space-y-2">
                     <motion.button
                       whileTap={{ scale: 0.90 }}
                       whileHover={{ scale: 1.03 }}
@@ -1434,28 +1605,29 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                           setIsSoccerGoalModalOpen(true);
                         }
                       }}
-                      className={`w-full py-3.5 sm:py-4 px-3 text-white font-black text-base sm:text-lg rounded-2xl shadow-xl flex items-center justify-center gap-1.5 cursor-pointer transition-all border ${
+                      aria-label={`Adicionar 1 ${isVolei ? 'ponto' : 'gol'} para ${teamBInfo?.name || `Time ${activeGame.team_b}`}`}
+                      className={`w-full py-3 sm:py-4 px-1.5 text-white font-black text-xs sm:text-lg rounded-2xl shadow-xl flex items-center justify-center gap-1 cursor-pointer transition-all border ${
                         isVolei
                           ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-700 shadow-amber-500/30 border-amber-400/50'
                           : 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 hover:from-emerald-600 hover:to-teal-700 shadow-emerald-500/30 border-emerald-400/50'
                       }`}
                     >
-                      <Plus className="w-6 h-6 stroke-[3]" />
-                      <span>{isVolei ? '+ PONTO' : '+ GOL'}</span>
+                      <Plus className="w-5 h-5 sm:w-6 sm:h-6 stroke-[3]" />
+                      <span>{isVolei ? 'PONTO' : 'GOL'}</span>
                     </motion.button>
 
-                    {isVolei && (
-                      <button
-                        type="button"
-                        onClick={() => handleDecreaseScore(activeGame.team_b)}
-                        disabled={activeGame.score_b <= 0}
-                        className="w-full py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 active:bg-slate-600 text-slate-300 hover:text-white font-bold text-xs flex items-center justify-center gap-1 transition-all cursor-pointer border border-slate-700 disabled:opacity-40"
-                        title="Subtrair 1 ponto deste time"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                        <span>− 1</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDecreaseScore(activeGame.team_b)}
+                      disabled={activeGame.score_b <= 0}
+                      aria-label={`Diminuir 1 ${isVolei ? 'ponto' : 'gol'} do ${teamBInfo?.name || `Time ${activeGame.team_b}`}`}
+                      className="w-full py-2 px-1 rounded-xl bg-slate-950/70 hover:bg-rose-500/10 text-slate-400 hover:text-rose-200 font-bold text-[10px] sm:text-xs flex items-center justify-center gap-1 transition-colors cursor-pointer border border-slate-700 hover:border-rose-500/40 disabled:opacity-35 disabled:cursor-not-allowed"
+                      title={`Diminuir 1 ${isVolei ? 'ponto' : 'gol'} deste time`}
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                      <span className="sm:hidden">1 {isVolei ? 'PT' : 'GOL'}</span>
+                      <span className="hidden sm:inline">− 1 {isVolei ? 'PONTO' : 'GOL'}</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1516,7 +1688,6 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                     )}
 
                     {/* Botão Desfazer Último Evento */}
-                    {/* Botão Desfazer Último Evento */}
                     <button
                       type="button"
                       onClick={handleUndoLastEvent}
@@ -1564,6 +1735,478 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                 </div>
               )}
             </div>
+
+            {/* BARRA INFERIOR DO CONFRONTO ATIVO */}
+            <div className="p-4 border-t border-slate-800 bg-slate-950/80 flex flex-wrap items-center justify-between gap-3">
+
+              <motion.button
+                whileTap={{ scale: 0.94 }}
+                onClick={handleCancelGame}
+                className="px-4 py-2.5 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 font-black text-xs sm:text-sm rounded-2xl transition-all flex items-center gap-2 cursor-pointer"
+              >
+                <CircleX className="w-4 h-4" />
+                <span>Cancelar confronto</span>
+              </motion.button>
+
+              <motion.button
+                whileTap={{ scale: 0.94 }}
+                onClick={handleFinishGame}
+                className="px-5 py-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-black text-xs sm:text-sm rounded-2xl transition-all flex items-center gap-2 cursor-pointer shadow-lg shadow-emerald-500/10"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Encerrar e contabilizar resultado 🏁</span>
+              </motion.button>
+            </div>
+          </div>
+        ) : (
+          /* ═══════════════════════════════════════════════════════════════════
+              PAINEL 2: FLUXO RÁPIDO PARA O PRÓXIMO CONFRONTO (APÓS TÉRMINO)
+          ═══════════════════════════════════════════════════════════════════ */
+          <div className="space-y-4">
+            <div className="p-4 sm:p-6 rounded-3xl bg-slate-900 border-2 border-emerald-500/40 shadow-2xl space-y-4 sm:space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-800 pb-4 gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${
+                    isVolei ? 'bg-amber-500/20 border-amber-500/40 text-amber-400' : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
+                  }`}>
+                    <Swords className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-black text-base sm:text-lg text-white flex flex-wrap items-center gap-2 leading-tight">
+                      <span>{isVolei ? 'Próximo Jogo de Vôlei' : 'Próximo Confronto'}</span>
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/25 text-emerald-300 text-[10px] sm:text-xs font-black whitespace-nowrap">
+                        Jogo #{(allGames[0]?.game_number || 0) + 1}
+                      </span>
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                      Toque nos times para escalar e inicie o jogo em 1 clique
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleSwapTeams}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold transition-all cursor-pointer"
+                    title="Inverter Mandante e Desafiante"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Inverter</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsEditTeamsOpen(true)}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-9 px-3 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 text-xs font-bold transition-all cursor-pointer"
+                  >
+                    <Palette className="w-3.5 h-3.5" />
+                    <span>Personalizar</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* SELETORES VISUAIS DE TIMES (1 TOQUE) */}
+              <div className="space-y-3.5">
+                {/* TIME A (MANDANTE) */}
+                <div className="p-3 sm:p-4 rounded-2xl bg-slate-950/60 border border-rose-500/20 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-rose-400 shrink-0" />
+                      <span className="min-w-0 truncate text-[11px] sm:text-xs font-black uppercase tracking-wide text-rose-300">
+                        Mandante · Time A
+                      </span>
+                    </div>
+                    <span className="max-w-[58%] min-w-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-[11px] font-black text-rose-100">
+                      <span className="shrink-0">{getTeamInfo(selectedTeamA).emoji}</span>
+                      <span className="min-w-0 truncate">{getTeamInfo(selectedTeamA).name}</span>
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {Array.from({ length: match?.num_times || 4 }).map((_, i) => {
+                      const tNum = i + 1;
+                      const tInfo = getTeamInfo(tNum);
+                      const isSelected = selectedTeamA === tNum;
+                      const isOpponent = selectedTeamB === tNum;
+
+                      return (
+                        <button
+                          key={`team-a-pill-${tNum}`}
+                          type="button"
+                          disabled={isOpponent}
+                          onClick={() => setSelectedTeamA(tNum)}
+                          className={`min-w-0 min-h-11 px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition-all flex items-center gap-2 cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400 ${
+                            isSelected
+                              ? 'bg-rose-500/15 border-rose-400/70 text-rose-100 ring-1 ring-inset ring-rose-400/20 shadow-inner'
+                              : isOpponent
+                              ? 'opacity-40 bg-slate-950/50 border-slate-800 text-slate-600 cursor-not-allowed'
+                              : 'bg-slate-900/80 hover:bg-slate-800 border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <span className="w-7 h-7 shrink-0 rounded-lg bg-slate-950/70 flex items-center justify-center text-base">
+                            {tInfo.emoji}
+                          </span>
+                          <span className="min-w-0 truncate text-left">{tInfo.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* TIME B (DESAFIANTE) */}
+                <div className="p-3 sm:p-4 rounded-2xl bg-slate-950/60 border border-blue-500/20 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-blue-400 shrink-0" />
+                      <span className="min-w-0 truncate text-[11px] sm:text-xs font-black uppercase tracking-wide text-blue-300">
+                        Desafiante · Time B
+                      </span>
+                    </div>
+                    <span className="max-w-[58%] min-w-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-[11px] font-black text-blue-100">
+                      <span className="shrink-0">{getTeamInfo(selectedTeamB).emoji}</span>
+                      <span className="min-w-0 truncate">{getTeamInfo(selectedTeamB).name}</span>
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {Array.from({ length: match?.num_times || 4 }).map((_, i) => {
+                      const tNum = i + 1;
+                      const tInfo = getTeamInfo(tNum);
+                      const isSelected = selectedTeamB === tNum;
+                      const isOpponent = selectedTeamA === tNum;
+
+                      return (
+                        <button
+                          key={`team-b-pill-${tNum}`}
+                          type="button"
+                          disabled={isOpponent}
+                          onClick={() => setSelectedTeamB(tNum)}
+                          className={`min-w-0 min-h-11 px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black transition-all flex items-center gap-2 cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400 ${
+                            isSelected
+                              ? 'bg-blue-500/15 border-blue-400/70 text-blue-100 ring-1 ring-inset ring-blue-400/20 shadow-inner'
+                              : isOpponent
+                              ? 'opacity-40 bg-slate-950/50 border-slate-800 text-slate-600 cursor-not-allowed'
+                              : 'bg-slate-900/80 hover:bg-slate-800 border-slate-800 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <span className="w-7 h-7 shrink-0 rounded-lg bg-slate-950/70 flex items-center justify-center text-base">
+                            {tInfo.emoji}
+                          </span>
+                          <span className="min-w-0 truncate text-left">{tInfo.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* REGRAS RÁPIDAS */}
+              <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+                {!isVolei ? (
+                  <div>
+                    {!matchRules?.stage_duration_minutes && (
+                      <div className="pb-3 mb-3 border-b border-slate-800">
+                        <span className="text-xs font-extrabold text-slate-300 flex items-center gap-2 mb-2.5">
+                          <Clock className="w-4 h-4 text-slate-400" />
+                          Tempo da partida
+                        </span>
+                        <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                          {PRESET_DURATIONS.map((mins) => (
+                            <button
+                              key={mins}
+                              type="button"
+                              onClick={() => setTargetDurationMinutes(mins)}
+                              title={`${mins} minutos`}
+                              className={`w-full min-h-9 px-2 rounded-lg text-[10px] sm:text-xs font-extrabold transition-all cursor-pointer ${
+                                targetDurationMinutes === mins
+                                  ? 'bg-brand-500/20 text-brand-200 border border-brand-400/50 shadow-inner'
+                                  : 'bg-slate-900 text-slate-400 border border-slate-700 hover:border-brand-500/60 hover:text-slate-200'
+                              }`}
+                            >
+                              {mins} min
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
+                          <Zap className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-xs font-extrabold text-white block leading-tight">
+                            Regra de 2 gols
+                          </span>
+                          <span className="text-[11px] text-slate-400 block mt-1 leading-relaxed">
+                            Quem marcar 2 gols primeiro vence automaticamente.
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTwoGoalsRule(!twoGoalsRule)}
+                        role="switch"
+                        aria-checked={twoGoalsRule}
+                        aria-label="Ativar regra de vitória ao atingir 2 gols"
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                          twoGoalsRule ? 'bg-emerald-500' : 'bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                            twoGoalsRule ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center shrink-0">
+                      <Trophy className="w-4 h-4 text-amber-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-xs font-extrabold text-white block">Regra para vencer</span>
+                      <span className="text-[11px] text-amber-300 block mt-1">
+                        {getVolleyWinRuleLabel({
+                          targetScore: targetVolleyScore,
+                          requireTwoPointAdvantage: volleyRequiresTwoPointAdvantage,
+                        })} 🏐
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* BOTÃO PRINCIPAL DE INICIAR O PRÓXIMO CONFRONTO */}
+              <motion.button
+                whileTap={{ scale: 0.96 }}
+                whileHover={{ scale: 1.01 }}
+                onClick={handleStartNewGame}
+                disabled={isCreatingGame || selectedTeamA === selectedTeamB}
+                className={`w-full min-h-[62px] py-3.5 px-4 text-white font-black rounded-2xl shadow-xl transition-all flex items-center justify-center gap-3 cursor-pointer disabled:opacity-50 ${
+                  isVolei
+                    ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-700 shadow-amber-500/30'
+                    : 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 hover:from-emerald-600 hover:to-teal-700 shadow-emerald-500/30'
+                }`}
+              >
+                <Play className="w-5 h-5 fill-white shrink-0" />
+                <span className="min-w-0 flex flex-col items-start text-left leading-tight">
+                  <span className="text-sm sm:text-base">
+                    {isCreatingGame ? 'Iniciando jogo…' : `Iniciar Jogo #${(allGames[0]?.game_number || 0) + 1}`}
+                  </span>
+                  {!isCreatingGame && (
+                    <span className="mt-1 text-[10px] sm:text-xs font-semibold text-white/80 break-words">
+                      {getTeamInfo(selectedTeamA).name} × {getTeamInfo(selectedTeamB).name}
+                    </span>
+                  )}
+                </span>
+              </motion.button>
+            </div>
+          </div>
+        )}
+
+        <section className="bg-slate-900 border border-brand-500/30 rounded-3xl overflow-hidden shadow-xl">
+          <button
+            type="button"
+            aria-expanded={isMatchInfoOpen}
+            aria-controls="match-information-panel"
+            onClick={() => setIsMatchInfoOpen((previous) => !previous)}
+            className="w-full p-4 sm:p-5 flex items-center justify-between gap-3 bg-slate-900 hover:bg-slate-800/80 transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-brand-500/15 border border-brand-500/30 flex items-center justify-center text-brand-300 shrink-0">
+                <Info className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-black text-sm sm:text-base text-white">Informações da Partida</h3>
+                <p className="text-xs text-slate-400 mt-0.5 truncate">
+                  Detalhes, lances, classificação e histórico do evento
+                </p>
+              </div>
+            </div>
+            {isMatchInfoOpen ? (
+              <ChevronUp className="w-5 h-5 text-brand-300 shrink-0" />
+            ) : (
+              <ChevronDown className="w-5 h-5 text-brand-300 shrink-0" />
+            )}
+          </button>
+
+          <AnimatePresence initial={false}>
+            {isMatchInfoOpen && (
+              <motion.div
+                id="match-information-panel"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.25 }}
+                className="overflow-hidden"
+              >
+                <div className="p-3 sm:p-5 border-t border-slate-800 space-y-4">
+                  {match && (
+                    <section className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+                      <h4 className="font-black text-xs uppercase tracking-wider text-brand-300">
+                        Detalhes da Partida
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <span className="block text-[10px] font-black uppercase tracking-wider text-slate-500">Evento</span>
+                          <span className="text-white font-bold">{match.titulo}</span>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] font-black uppercase tracking-wider text-slate-500">Local</span>
+                          <span className="text-white font-bold">{match.local}</span>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] font-black uppercase tracking-wider text-slate-500">Data e horário</span>
+                          <span className="text-white font-bold">
+                            {new Date(`${match.data}T12:00:00`).toLocaleDateString('pt-BR')} às {match.horario.slice(0, 5)}
+                          </span>
+                        </div>
+                        {activeGame && (
+                          <div>
+                            <span className="block text-[10px] font-black uppercase tracking-wider text-slate-500">Confronto atual</span>
+                            <span className="text-white font-bold">
+                              Jogo #{activeGame.game_number} · {getTeamInfo(activeGame.team_a).name} × {getTeamInfo(activeGame.team_b).name}
+                            </span>
+                          </div>
+                        )}
+                        {match.endereco && (
+                          <div className="sm:col-span-2">
+                            <span className="block text-[10px] font-black uppercase tracking-wider text-slate-500">Endereço</span>
+                            <span className="text-slate-300">{match.endereco}</span>
+                          </div>
+                        )}
+                        {match.observacoes && (
+                          <div className="sm:col-span-2">
+                            <span className="block text-[10px] font-black uppercase tracking-wider text-slate-500">Observações</span>
+                            <span className="text-slate-300 whitespace-pre-wrap">{match.observacoes}</span>
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  )}
+
+            {/* 1. Resumo Compacto do Confronto Anterior se foi finalizado */}
+            {activeGame && activeGame.status === 'finished' && (
+              <div className="p-4 sm:p-5 rounded-3xl bg-slate-900/90 border border-emerald-500/30 shadow-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 font-black text-xs border border-emerald-500/30">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>JOGO #{activeGame.game_number} FINALIZADO</span>
+                  </div>
+                  <Link
+                    href={`/matches/${id}?tab=standings`}
+                    target="_blank"
+                    className="inline-flex items-center gap-1 text-xs font-bold text-slate-400 hover:text-amber-400 transition-colors"
+                  >
+                    <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Ver Tabela Geral</span>
+                  </Link>
+                </div>
+
+                {/* Placar Final e Vencedor */}
+                <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <TeamBadge teamInfo={teamAInfo} size="sm" rounded="xl" />
+                    <span className="font-extrabold text-xs sm:text-sm text-white truncate">{teamAInfo?.name}</span>
+                  </div>
+
+                  <div className="flex items-center gap-2 font-mono font-black text-lg sm:text-xl text-white bg-slate-900 px-3 py-1 rounded-xl border border-slate-700 shrink-0 mx-2">
+                    <span>{activeGame.score_a}</span>
+                    <span className="text-slate-500">:</span>
+                    <span>{activeGame.score_b}</span>
+                  </div>
+
+                  <div className="flex items-center gap-2 min-w-0 justify-end">
+                    <span className="font-extrabold text-xs sm:text-sm text-white truncate">{teamBInfo?.name}</span>
+                    <TeamBadge teamInfo={teamBInfo} size="sm" rounded="xl" />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-black text-emerald-400">
+                    {activeGame.is_draw
+                      ? '🤝 Partida encerrada em Empate!'
+                      : `🏆 Vitória do ${getTeamInfo(activeGame.winner_team || activeGame.team_a).name}!`}
+                  </span>
+
+                  {actualGoals.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300">
+                      <span>⚽ Gols:</span>
+                      {activeGameStats.scorers.map((s) => (
+                        <span key={s.id} className="bg-slate-800 px-2 py-0.5 rounded-md font-bold text-slate-200">
+                          {s.player?.nome || 'Gol'} ({s.count})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Acordeão para ver os lances do jogo anterior sem poluir a tela */}
+                {goals.length > 0 && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowFinishedGameDetails(!showFinishedGameDetails)}
+                      className="w-full pt-2 border-t border-slate-800 text-[11px] font-bold text-slate-400 hover:text-slate-200 flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                    >
+                      {showFinishedGameDetails ? (
+                        <>
+                          <ChevronUp className="w-3.5 h-3.5" />
+                          <span>Ocultar detalhes e lances do Jogo #{activeGame.game_number}</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                          <span>Ver lances e eventos do Jogo #{activeGame.game_number} ({goals.length})</span>
+                        </>
+                      )}
+                    </button>
+
+                    {showFinishedGameDetails && (
+                      <div className="space-y-1.5 pt-2.5 max-h-48 overflow-y-auto pr-1 text-xs">
+                        {goals.map((g) => {
+                          const tInfo = getTeamInfo(g.team);
+                          const isCard = g.point_type === 'card';
+                          return (
+                            <div key={g.id} className="flex items-center justify-between p-2 rounded-xl bg-slate-950/80 border border-slate-800">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="font-mono text-amber-400 font-bold text-[10px]">{g.minute}'</span>
+                                <TeamBadge teamInfo={tInfo} size="2xs" rounded="md" showBorder={false} />
+                                <span className="truncate text-white font-bold">
+                                  {isCard ? (g.card_type === 'yellow' ? '🟨 Cartão Amarelo' : '🟥 Cartão Vermelho') : '⚽ Gol'}: {g.player?.nome || 'Atleta'}
+                                </span>
+                              </div>
+                              <span className="text-[10px] text-slate-400 font-mono">{formatEventTimestamp(g.created_at)}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+
+            {activeGame?.status === 'cancelled' && (
+              <div className="p-4 rounded-3xl bg-rose-950/30 border border-rose-500/30 flex items-start gap-3">
+                <CircleX className="w-5 h-5 text-rose-300 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-black text-sm text-rose-200">
+                    Confronto #{activeGame.game_number} cancelado
+                  </p>
+                  <p className="text-xs text-rose-100/80">
+                    Placar mantido apenas no histórico ({activeGame.score_a} × {activeGame.score_b}).
+                    Não haverá vitória, derrota, empate ou pontos na classificação.
+                  </p>
+                </div>
+              </div>
+            )}
 
             {/* ÚLTIMO EVENTO REGISTRADO */}
             {lastEvent && (
@@ -1785,348 +2428,16 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
               </div>
             )}
 
-            {/* BARRA INFERIOR DO CONFRONTO ATIVO */}
-            <div className="p-4 border-t border-slate-800 bg-slate-950/80 flex flex-wrap items-center justify-between gap-3">
-              <Link
-                href={`/matches/${id}?tab=standings`}
-                target="_blank"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition-all"
-              >
-                <Trophy className="w-3.5 h-3.5 text-amber-400" />
-                <span>Ver Classificação</span>
-              </Link>
 
-              <motion.button
-                whileTap={{ scale: 0.94 }}
-                onClick={handleFinishGame}
-                className="px-5 py-2.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-black text-xs sm:text-sm rounded-2xl transition-all flex items-center gap-2 cursor-pointer shadow-lg shadow-rose-500/10"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Encerrar Confronto Atual 🏁</span>
-              </motion.button>
-            </div>
-          </div>
-        ) : (
-          /* ═══════════════════════════════════════════════════════════════════
-              PAINEL 2: FLUXO RÁPIDO PARA O PRÓXIMO CONFRONTO (APÓS TÉRMINO)
-          ═══════════════════════════════════════════════════════════════════ */
-          <div className="space-y-4">
-            {/* 1. Resumo Compacto do Confronto Anterior se foi finalizado */}
-            {activeGame && activeGame.status === 'finished' && (
-              <div className="p-4 sm:p-5 rounded-3xl bg-slate-900/90 border border-emerald-500/30 shadow-xl space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 font-black text-xs border border-emerald-500/30">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>JOGO #{activeGame.game_number} FINALIZADO</span>
-                  </div>
+
                   <Link
                     href={`/matches/${id}?tab=standings`}
                     target="_blank"
-                    className="inline-flex items-center gap-1 text-xs font-bold text-slate-400 hover:text-amber-400 transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-200 text-xs font-black transition-colors"
                   >
-                    <Trophy className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Ver Tabela Geral</span>
-                  </Link>
-                </div>
-
-                {/* Placar Final e Vencedor */}
-                <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-950/80 border border-slate-800">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <TeamBadge teamInfo={teamAInfo} size="sm" rounded="xl" />
-                    <span className="font-extrabold text-xs sm:text-sm text-white truncate">{teamAInfo?.name}</span>
-                  </div>
-
-                  <div className="flex items-center gap-2 font-mono font-black text-lg sm:text-xl text-white bg-slate-900 px-3 py-1 rounded-xl border border-slate-700 shrink-0 mx-2">
-                    <span>{activeGame.score_a}</span>
-                    <span className="text-slate-500">:</span>
-                    <span>{activeGame.score_b}</span>
-                  </div>
-
-                  <div className="flex items-center gap-2 min-w-0 justify-end">
-                    <span className="font-extrabold text-xs sm:text-sm text-white truncate">{teamBInfo?.name}</span>
-                    <TeamBadge teamInfo={teamBInfo} size="sm" rounded="xl" />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-black text-emerald-400">
-                    {activeGame.is_draw
-                      ? '🤝 Partida encerrada em Empate!'
-                      : `🏆 Vitória do ${getTeamInfo(activeGame.winner_team || activeGame.team_a).name}!`}
-                  </span>
-
-                  {actualGoals.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300">
-                      <span>⚽ Gols:</span>
-                      {activeGameStats.scorers.map((s) => (
-                        <span key={s.id} className="bg-slate-800 px-2 py-0.5 rounded-md font-bold text-slate-200">
-                          {s.player?.nome || 'Gol'} ({s.count})
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Acordeão para ver os lances do jogo anterior sem poluir a tela */}
-                {goals.length > 0 && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setShowFinishedGameDetails(!showFinishedGameDetails)}
-                      className="w-full pt-2 border-t border-slate-800 text-[11px] font-bold text-slate-400 hover:text-slate-200 flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                    >
-                      {showFinishedGameDetails ? (
-                        <>
-                          <ChevronUp className="w-3.5 h-3.5" />
-                          <span>Ocultar detalhes e lances do Jogo #{activeGame.game_number}</span>
-                        </>
-                      ) : (
-                        <>
-                          <ChevronDown className="w-3.5 h-3.5" />
-                          <span>Ver lances e eventos do Jogo #{activeGame.game_number} ({goals.length})</span>
-                        </>
-                      )}
-                    </button>
-
-                    {showFinishedGameDetails && (
-                      <div className="space-y-1.5 pt-2.5 max-h-48 overflow-y-auto pr-1 text-xs">
-                        {goals.map((g) => {
-                          const tInfo = getTeamInfo(g.team);
-                          const isCard = g.point_type === 'card';
-                          return (
-                            <div key={g.id} className="flex items-center justify-between p-2 rounded-xl bg-slate-950/80 border border-slate-800">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="font-mono text-amber-400 font-bold text-[10px]">{g.minute}'</span>
-                                <TeamBadge teamInfo={tInfo} size="2xs" rounded="md" showBorder={false} />
-                                <span className="truncate text-white font-bold">
-                                  {isCard ? (g.card_type === 'yellow' ? '🟨 Cartão Amarelo' : '🟥 Cartão Vermelho') : '⚽ Gol'}: {g.player?.nome || 'Atleta'}
-                                </span>
-                              </div>
-                              <span className="text-[10px] text-slate-400 font-mono">{formatEventTimestamp(g.created_at)}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* 2. CARD PRINCIPAL DE PREPARAÇÃO DO PRÓXIMO CONFRONTO */}
-            <div className="p-4 sm:p-6 rounded-3xl bg-slate-900 border-2 border-emerald-500/40 shadow-2xl space-y-4 sm:space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-800 pb-3 gap-2">
-                <div className="flex items-center gap-2.5">
-                  <div className={`w-10 h-10 rounded-2xl border flex items-center justify-center ${
-                    isVolei ? 'bg-amber-500/20 border-amber-500/40 text-amber-400' : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
-                  }`}>
-                    <Swords className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="font-black text-base sm:text-lg text-white flex items-center gap-2">
-                      <span>{isVolei ? 'Próximo Jogo de Vôlei' : 'Próximo Confronto'}</span>
-                      <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-400 text-xs font-black">
-                        Jogo #{(allGames[0]?.game_number || 0) + 1}
-                      </span>
-                    </h3>
-                    <span className="text-xs text-slate-400">
-                      Toque nos times para escalar e inicie o jogo em 1 clique
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleSwapTeams}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-bold transition-all cursor-pointer"
-                    title="Inverter Mandante e Desafiante"
-                  >
-                    <ArrowRightLeft className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Inverter</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setIsEditTeamsOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-400 text-xs font-bold transition-all cursor-pointer"
-                  >
-                    <Palette className="w-3.5 h-3.5" />
-                    <span>Personalizar</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* SELETORES VISUAIS DE TIMES (1 TOQUE) */}
-              <div className="space-y-3.5">
-                {/* TIME A (MANDANTE) */}
-                <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black uppercase tracking-wider text-rose-400 flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                      <span>Time Mandante (Time A):</span>
-                    </span>
-                    <span className="text-xs font-black text-white">
-                      {getTeamInfo(selectedTeamA).emoji} {getTeamInfo(selectedTeamA).name}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {Array.from({ length: match?.num_times || 4 }).map((_, i) => {
-                      const tNum = i + 1;
-                      const tInfo = getTeamInfo(tNum);
-                      const isSelected = selectedTeamA === tNum;
-                      const isOpponent = selectedTeamB === tNum;
-
-                      return (
-                        <button
-                          key={`team-a-pill-${tNum}`}
-                          type="button"
-                          disabled={isOpponent}
-                          onClick={() => setSelectedTeamA(tNum)}
-                          className={`p-2.5 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer border ${
-                            isSelected
-                              ? 'bg-rose-500/20 border-rose-500 text-rose-200 ring-2 ring-rose-500/30 shadow-md'
-                              : isOpponent
-                              ? 'opacity-30 bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed'
-                              : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300 hover:border-slate-700'
-                          }`}
-                        >
-                          <span className="text-base shrink-0">{tInfo.emoji}</span>
-                          <span className="truncate">{tInfo.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* TIME B (DESAFIANTE) */}
-                <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black uppercase tracking-wider text-blue-400 flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
-                      <span>Time Desafiante (Time B):</span>
-                    </span>
-                    <span className="text-xs font-black text-white">
-                      {getTeamInfo(selectedTeamB).emoji} {getTeamInfo(selectedTeamB).name}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {Array.from({ length: match?.num_times || 4 }).map((_, i) => {
-                      const tNum = i + 1;
-                      const tInfo = getTeamInfo(tNum);
-                      const isSelected = selectedTeamB === tNum;
-                      const isOpponent = selectedTeamA === tNum;
-
-                      return (
-                        <button
-                          key={`team-b-pill-${tNum}`}
-                          type="button"
-                          disabled={isOpponent}
-                          onClick={() => setSelectedTeamB(tNum)}
-                          className={`p-2.5 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer border ${
-                            isSelected
-                              ? 'bg-blue-500/20 border-blue-500 text-blue-200 ring-2 ring-blue-500/30 shadow-md'
-                              : isOpponent
-                              ? 'opacity-30 bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed'
-                              : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300 hover:border-slate-700'
-                          }`}
-                        >
-                          <span className="text-base shrink-0">{tInfo.emoji}</span>
-                          <span className="truncate">{tInfo.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* REGRAS RÁPIDAS */}
-              <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2.5">
-                {!isVolei ? (
-                  <div>
-                    {!matchRules?.stage_duration_minutes && (
-                      <div className="mb-3">
-                        <span className="text-xs font-extrabold text-slate-300 block mb-2">
-                          ⏱️ Tempo Regulamentar do Cronômetro:
-                        </span>
-                        <div className="flex flex-wrap gap-2">
-                          {PRESET_DURATIONS.map((mins) => (
-                            <button
-                              key={mins}
-                              type="button"
-                              onClick={() => setTargetDurationMinutes(mins)}
-                              className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
-                                targetDurationMinutes === mins
-                                  ? 'bg-brand-500 text-white shadow-md shadow-brand-500/25'
-                                  : 'bg-slate-800 text-slate-400 border border-slate-700 hover:border-brand-500'
-                              }`}
-                            >
-                              {mins} minutos
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className={`flex items-center justify-between ${!matchRules?.stage_duration_minutes ? 'pt-3 mt-3 border-t border-slate-800' : ''}`}>
-                      <div>
-                        <span className="text-xs font-extrabold text-white block">
-                          ⚡ Regra de 2 Gols (Mata-Mata Rápido)
-                        </span>
-                        <span className="text-[11px] text-slate-400 block">
-                          Quem marcar 2 gols primeiro vence a partida automaticamente.
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setTwoGoalsRule(!twoGoalsRule)}
-                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                          twoGoalsRule ? 'bg-emerald-500' : 'bg-slate-700'
-                        }`}
-                      >
-                        <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                            twoGoalsRule ? 'translate-x-5' : 'translate-x-0'
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-xs font-bold text-amber-400 flex items-center gap-1.5">
                     <Trophy className="w-4 h-4 text-amber-400" />
-                    <span>{getVolleyWinRuleLabel({
-                      targetScore: targetVolleyScore,
-                      requireTwoPointAdvantage: volleyRequiresTwoPointAdvantage,
-                    })} 🏐</span>
-                  </div>
-                )}
-              </div>
-
-              {/* BOTÃO PRINCIPAL DE INICIAR O PRÓXIMO CONFRONTO */}
-              <motion.button
-                whileTap={{ scale: 0.96 }}
-                whileHover={{ scale: 1.01 }}
-                onClick={handleStartNewGame}
-                disabled={isCreatingGame || selectedTeamA === selectedTeamB}
-                className={`w-full py-4 px-4 text-white font-black text-sm sm:text-base rounded-2xl shadow-xl transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
-                  isVolei
-                    ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-700 shadow-amber-500/30'
-                    : 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 hover:from-emerald-600 hover:to-teal-700 shadow-emerald-500/30'
-                }`}
-              >
-                <Play className="w-5 h-5 fill-white" />
-                <span>
-                  {isCreatingGame
-                    ? 'Iniciando Jogo...'
-                    : `Iniciar Jogo #${(allGames[0]?.game_number || 0) + 1} (${getTeamInfo(selectedTeamA).name} × ${getTeamInfo(selectedTeamB).name}) ⚽`}
-                </span>
-              </motion.button>
-            </div>
-          </div>
-        )}
+                    <span>Ver Classificação</span>
+                  </Link>
 
         {/* 9. HISTÓRICO DE CONFRONTOS EM ACORDEÃO FECHADO POR PADRÃO (ITEM 9 DO REQUISITO) */}
         {allGames.length > 0 && (
@@ -2176,6 +2487,7 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                       const tA = getTeamInfo(g.team_a);
                       const tB = getTeamInfo(g.team_b);
                       const isFinished = g.status === 'finished';
+                      const isCancelled = g.status === 'cancelled';
                       const isSelectedForDetails = expandedGameDetailsId === g.id;
                       const gameGoalsList = allMatchGoals.filter((goal) => goal.game_id === g.id);
 
@@ -2213,12 +2525,14 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                             <div className="flex items-center gap-2 shrink-0">
                               <span
                                 className={`text-[10px] font-black px-2.5 py-0.5 rounded-full ${
-                                  isFinished
-                                    ? 'bg-slate-800 text-slate-400'
-                                    : 'bg-emerald-500/20 text-emerald-400 animate-pulse'
+                                  isCancelled
+                                    ? 'bg-rose-500/15 text-rose-300'
+                                    : isFinished
+                                      ? 'bg-slate-800 text-slate-400'
+                                      : 'bg-emerald-500/20 text-emerald-400 animate-pulse'
                                 }`}
                               >
-                                {isFinished ? 'Fim' : 'Ao Vivo'}
+                                {isCancelled ? 'Cancelado' : isFinished ? 'Finalizado' : 'Ao Vivo'}
                               </span>
 
                               {isSelectedForDetails ? (
@@ -2236,7 +2550,13 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
                                 <span>
                                   Status:{' '}
                                   <strong className="text-white">
-                                    {g.status === 'finished' ? 'Finalizada' : 'Em Andamento'}
+                                    {isCancelled
+                                      ? 'Cancelada (não contabilizada na classificação)'
+                                      : isFinished
+                                        ? 'Finalizada'
+                                        : g.status === 'paused'
+                                          ? 'Pausada'
+                                          : 'Em Andamento'}
                                   </strong>
                                 </span>
                                 {g.ended_at && (
@@ -2340,105 +2660,14 @@ export default function MatchControlPage({ params }: { params: Promise<{ id: str
             )}
           </div>
         </div>
-      </main>
 
-      {/* ═══════════════════════════════════════════════════════════════════
-          STICKY BOTTOM THUMB BAR PARA CONTROLE MOBILE RÁPIDO
-      ═══════════════════════════════════════════════════════════════════ */}
-      {activeGame && activeGame.status !== 'finished' && (
-        <div className="fixed bottom-0 left-0 right-0 z-40 sm:hidden bg-slate-950/95 backdrop-blur-md border-t border-slate-800/90 px-3 py-2.5 pb-safe shadow-2xl">
-          <div className="flex items-center justify-between gap-1.5 max-w-lg mx-auto">
-            {/* Botão Gol / Ponto Time A */}
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.94 }}
-              onClick={() => {
-                if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-                  try { navigator.vibrate(35); } catch {}
-                }
-                setGoalTeamNumber(activeGame.team_a);
-                setEditingPointGoal(null);
-                if (isVolei) {
-                  setIsVolleyModalOpen(true);
-                } else {
-                  setIsSoccerGoalModalOpen(true);
-                }
-              }}
-              className="flex-1 py-2.5 px-2 rounded-2xl bg-gradient-to-r from-emerald-600 to-emerald-500 text-white font-black text-xs flex items-center justify-center gap-1 shadow-lg shadow-emerald-600/30 border border-emerald-400/40 truncate min-w-0"
-            >
-              <span className="text-sm shrink-0">{teamAInfo?.emoji || '⚽'}</span>
-              <span className="truncate">{isVolei ? '+ Ponto' : '+ Gol'}</span>
-            </motion.button>
-
-            {/* Cronômetro / Play / Pause (Futebol) ou Placar Atual (Vôlei) */}
-            {!isVolei ? (
-              <motion.button
-                type="button"
-                whileTap={{ scale: 0.94 }}
-                onClick={() => {
-                  if (activeGame.timer_is_running) {
-                    void handlePauseTimer();
-                  } else {
-                    void handleStartTimer();
-                  }
-                }}
-                className={`px-3 py-2.5 rounded-2xl font-mono font-black text-xs flex items-center justify-center gap-1.5 border transition-all shrink-0 ${
-                  activeGame.timer_is_running
-                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse'
-                    : 'bg-slate-800 text-slate-300 border-slate-700'
-                }`}
-              >
-                {activeGame.timer_is_running ? (
-                  <Pause className="w-3.5 h-3.5 fill-amber-300" />
-                ) : (
-                  <Play className="w-3.5 h-3.5 fill-slate-300" />
-                )}
-                <span>{formatTime(currentSeconds)}</span>
-              </motion.button>
-            ) : (
-              <div className="px-3 py-2 rounded-2xl bg-slate-900 border border-slate-800 font-mono font-black text-xs text-white shrink-0">
-                <span>{activeGame.score_a}</span>
-                <span className="text-slate-500 mx-1">×</span>
-                <span>{activeGame.score_b}</span>
-              </div>
+                </div>
+              </motion.div>
             )}
+          </AnimatePresence>
+        </section>
 
-            {/* Botão Gol / Ponto Time B */}
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.94 }}
-              onClick={() => {
-                if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-                  try { navigator.vibrate(35); } catch {}
-                }
-                setGoalTeamNumber(activeGame.team_b);
-                setEditingPointGoal(null);
-                if (isVolei) {
-                  setIsVolleyModalOpen(true);
-                } else {
-                  setIsSoccerGoalModalOpen(true);
-                }
-              }}
-              className="flex-1 py-2.5 px-2 rounded-2xl bg-gradient-to-r from-blue-600 to-blue-500 text-white font-black text-xs flex items-center justify-center gap-1 shadow-lg shadow-blue-600/30 border border-blue-400/40 truncate min-w-0"
-            >
-              <span className="text-sm shrink-0">{teamBInfo?.emoji || '⚽'}</span>
-              <span className="truncate">{isVolei ? '+ Ponto' : '+ Gol'}</span>
-            </motion.button>
-
-            {/* Desfazer Último Evento */}
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.90 }}
-              onClick={handleUndoLastEvent}
-              disabled={goals.length === 0}
-              className="p-2.5 rounded-2xl bg-slate-900 border border-amber-500/30 text-amber-400 disabled:opacity-30 disabled:border-slate-800 disabled:text-slate-600 shrink-0"
-              title="Desfazer último lance"
-            >
-              <Undo2 className="w-4 h-4" />
-            </motion.button>
-          </div>
-        </div>
-      )}
+      </main>
 
       {/* ═══════════════════════════════════════════════════════════════════
           MODAIS AUXILIARES

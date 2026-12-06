@@ -86,6 +86,12 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
           setGames(gamesData || []);
         }
 
+        const finishedGameIds = (gamesData || []).map((game) => game.id);
+        if (finishedGameIds.length === 0) {
+          setGoals([]);
+          return;
+        }
+
         // Buscar gols para artilharia da partida
         const { data: goalsData, error: goalsError } = await supabase
           .from('match_game_goals')
@@ -93,7 +99,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
             *,
             player:player_id(*)
           `)
-          .eq('match_id', matchId)
+          .in('game_id', finishedGameIds)
           .order('created_at', { ascending: false });
 
         if (!goalsError) {
@@ -148,6 +154,12 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
           setGames(gamesData || []);
         }
 
+        const finishedGameIds = (gamesData || []).map((game) => game.id);
+        if (finishedGameIds.length === 0) {
+          setGoals([]);
+          return;
+        }
+
         // Buscar gols exclusivamente das partidas desta liga
         const { data: goalsData, error: goalsError } = await supabase
           .from('match_game_goals')
@@ -155,7 +167,7 @@ export const StandingsTable: React.FC<StandingsTableProps> = ({
             *,
             player:player_id(*)
           `)
-          .in('match_id', matchIds)
+          .in('game_id', finishedGameIds)
           .order('created_at', { ascending: false });
 
         if (!goalsError) {
